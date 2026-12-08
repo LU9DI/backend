@@ -11,6 +11,7 @@ import { createUsuarioForEmpresa } from '../passwordResetRoutes.js';
 import { provisionEmpresaOwner } from '../lib/empresaOwnership.js';
 import { normalizarWhatsapp } from '../lib/whatsapp.js';
 import { notificarTrialAtivado } from '../lib/notifications.js';
+import { notificarAdminEvento } from '../lib/adminNotifications.js';
 import { setAuthCookie, signAccessToken } from '../lib/auth.js';
 import { canonicalTaxId, taxIdValido } from '../lib/cnpj.js';
 import { notifyN8n, queueN8nEvent } from '../lib/n8n.js';
@@ -168,6 +169,11 @@ export async function ativarTrial(input: TrialInput, db: Database = getDb(), res
   try { token = signAccessToken(tokenPayload); if (res) { try { setAuthCookie(res, token); } catch (ce: any) { console.warn('[trial] cookie:', ce?.message || ce); } } } catch (e: any) { console.error('[trial] JWT:', e?.message || e); throw new TrialValidationError('Falha ao gerar token. Verifique JWT_SECRET no Render.'); }
 
   notificarTrialAtivado({ email, nomeEmpresa: nome, slug, empresaId: id, expiraEm, locale: input.locale }).catch((e) => console.warn('e-mail trial:', e?.message || e));
+  await notificarAdminEvento('trial ativado', 'trial:' + id, {
+    empresa: nome,
+    empresa_id: id,
+    origem: 'cadastro de trial',
+  });
   // Trial é também um lead comercial qualificado. O lead é persistido antes dos eventos
   // para que a automação continue resiliente mesmo se n8n estiver dormindo.
   try {
