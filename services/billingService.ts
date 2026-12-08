@@ -83,7 +83,7 @@ export async function activatePlan(
       subscriptionId || customerId || 'no-reference',
       expira,
     ].join(':');
-    await notificarAdminEvento('pagamento confirmado / plano ativado', notificationKey, {
+    void notificarAdminEvento('pagamento confirmado / plano ativado', notificationKey, {
       empresa: emp?.nome_empresa || 'Empresa',
       empresa_id: empresaId,
       plano: normalized,
