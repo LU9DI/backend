@@ -169,7 +169,7 @@ export async function ativarTrial(input: TrialInput, db: Database = getDb(), res
   try { token = signAccessToken(tokenPayload); if (res) { try { setAuthCookie(res, token); } catch (ce: any) { console.warn('[trial] cookie:', ce?.message || ce); } } } catch (e: any) { console.error('[trial] JWT:', e?.message || e); throw new TrialValidationError('Falha ao gerar token. Verifique JWT_SECRET no Render.'); }
 
   notificarTrialAtivado({ email, nomeEmpresa: nome, slug, empresaId: id, expiraEm, locale: input.locale }).catch((e) => console.warn('e-mail trial:', e?.message || e));
-  await notificarAdminEvento('trial ativado', 'trial:' + id, {
+  void notificarAdminEvento('trial ativado', 'trial:' + id, {
     empresa: nome,
     empresa_id: id,
     origem: 'cadastro de trial',
