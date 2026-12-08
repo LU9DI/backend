@@ -9,36 +9,36 @@ const DEFAULT_ADMIN_EMAIL = 'projetosaas1@gmail.com';
 
 export async function notificarAdminEvento(
   evento: string,
-  detalhes: Record<string, string | number | null | undefined> = {},
-  chaveEvento: string
+  chaveEvento: string,
+  detalhes: Record<string, string | number | null | undefined> = {}
 ): Promise<void> {
   const destinatario = String(
     process.env.ADMIN_NOTIFICATION_EMAIL || DEFAULT_ADMIN_EMAIL
   ).trim().toLowerCase();
 
-  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(destinatario)) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(destinatario)) {
     console.warn('[admin-notification] destinatário inválido; aviso ignorado');
     return;
   }
 
   const linhas = Object.entries(detalhes)
     .filter(([, valor]) => valor !== undefined && valor !== null && String(valor).trim() !== '')
-    .map(([chave, valor]) => `${chave}: ${String(valor).slice(0, 250)}`);
+    .map(([chave, valor]) => chave + ': ' + String(valor).slice(0, 250));
 
-  const idempotencyKey = `admin-${createHash('sha256').update(chaveEvento).digest('hex')}`;
+  const idempotencyKey = 'admin-' + createHash('sha256').update(chaveEvento).digest('hex');
   try {
     const result = await enviarEmail({
       to: destinatario,
-      subject: `Filtra.AI — aviso administrativo: ${evento}`,
+      subject: 'Filtra.AI — aviso administrativo: ' + evento,
       text: [
         'O Filtra.AI registrou um evento operacional.',
         '',
-        `Evento: ${evento}`,
-        `Data: ${new Date().toISOString()}`,
+        'Evento: ' + evento,
+        'Data: ' + new Date().toISOString(),
         ...linhas,
         '',
         'Mensagem automática; não responder aos clientes por este aviso.',
-      ].join('\\n'),
+      ].join('\n'),
       purpose: 'admin_test',
       idempotencyKey,
     });
