@@ -9,6 +9,7 @@ import {
   notificarAcessoExpirado,
 } from '../lib/notifications.js';
 import { notifyN8n } from '../lib/n8n.js';
+import { notificarAdminEvento } from '../lib/adminNotifications.js';
 
 function normalizePlanDb(planDb: string): string {
   const p = String(planDb || '').toLowerCase();
@@ -74,6 +75,20 @@ export async function activatePlan(
     const emp = await db.get('SELECT nome_empresa, slug, cnpj FROM empresas WHERE id = ?', [
       empresaId,
     ]);
+    // Chave estável por empresa + referência de cobrança + período: retries do
+    // mesmo pagamento não geram alertas repetidos; uma renovação tem novo período.
+    const notificationKey = [
+      'payment',
+      empresaId,
+      subscriptionId || customerId || 'no-reference',
+      expira,
+    ].join(':');
+    await notificarAdminEvento('pagamento confirmado / plano ativado', notificationKey, {
+      empresa: emp?.nome_empresa || 'Empresa',
+      empresa_id: empresaId,
+      plano: normalized,
+      validade: expira,
+    });
     const email = await emailDaEmpresa(db, empresaId);
     if (email) {
       await notificarPagamentoConfirmado({
