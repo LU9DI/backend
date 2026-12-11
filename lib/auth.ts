@@ -62,7 +62,7 @@ export function extrairToken(req: Request): string | null {
 }
 
 export interface AuthRequest extends Request {
-  user?: { id: string; nome_funcionario: string; empresa_id: string; role?: string; platform_admin?: boolean };
+  user?: { id: string; nome_funcionario: string; empresa_id: string; role?: string; platform_admin?: boolean; scope?: string };
 }
 
 export async function autenticarToken(req: AuthRequest, res: Response, next: NextFunction) {
@@ -75,6 +75,12 @@ export async function autenticarToken(req: AuthRequest, res: Response, next: Nex
   }
   try {
     const payload = verifyAccessToken(token);
+    if (payload.scope === 'billing') {
+      return res.status(403).json({
+        error: 'Sessão restrita à renovação. Conclua o pagamento para recuperar o acesso.',
+        code: 'BILLING_ONLY',
+      });
+    }
 
     // O JWT é necessário, mas não é suficiente: o estado atual da empresa
     // continua sendo a fonte de verdade. Cancelamento no fim do período
@@ -109,14 +115,15 @@ export async function autenticarToken(req: AuthRequest, res: Response, next: Nex
   }
 }
 
-export function isPlatformAdminPrincipal(principal?: { empresa_id?: string; platform_admin?: boolean; email?: string; role?: string }): boolean {
+export function isPlatformAdminPrincipal(principal?: { empresa_id?: string; platform_admin?: boolean; email?: string; role?: string; scope?: string }): boolean {
+  if (principal?.scope === 'billing') return false;
   // Email and legacy role are identifiers/display data, not authorization.
   // Platform privilege requires the reserved admin tenant or a signed claim
   // issued only by the verified administrative login/MFA flows.
   return principal?.empresa_id === 'admin' || principal?.platform_admin === true;
 }
 
-function isAdminPayload(payload?: { empresa_id?: string; role?: string; platform_admin?: boolean }): boolean {
+function isAdminPayload(payload?: { empresa_id?: string; role?: string; platform_admin?: boolean; scope?: string }): boolean {
   // Legacy role is display data, never proof of platform privilege.
   return isPlatformAdminPrincipal(payload);
 }
@@ -128,12 +135,13 @@ export function empresaInformadaPertenceAoToken(req: Request, empresaId: string)
   if (!token) return false;
   try {
     const payload = verifyAccessToken(token);
+    // Token billing vale aqui (checkout da própria empresa); nunca admin.
     return isPlatformAdminPrincipal(payload) || String(payload.empresa_id || '') === String(empresaId);
   } catch {
     return false;
   }
 }
 
-export function isAdminUser(user?: { empresa_id?: string; role?: string; platform_admin?: boolean; email?: string }): boolean {
+export function isAdminUser(user?: { empresa_id?: string; role?: string; platform_admin?: boolean; email?: string; scope?: string }): boolean {
   return isPlatformAdminPrincipal(user);
 }

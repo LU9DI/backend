@@ -7,6 +7,7 @@ import { wechatConfigured, wechatStatus, createWechatOrder } from '../lib/wechat
 import { resolvePlano } from '../stripeBilling.js';
 import { getDb } from '../lib/db.js';
 import { empresaInformadaPertenceAoToken } from '../lib/auth.js';
+import { checkoutLimiter } from '../lib/rateLimits.js';
 
 export function mountWechatRoutes(app: Express) {
   app.get('/api/wechat/status', (_req, res) => {
@@ -15,6 +16,7 @@ export function mountWechatRoutes(app: Express) {
 
   app.post(
     '/api/wechat/create-order',
+    checkoutLimiter,
     asyncHandler(async (req: Request, res: Response) => {
       if (!wechatConfigured()) {
         return res.status(503).json({
@@ -31,13 +33,14 @@ export function mountWechatRoutes(app: Express) {
       }
 
       const empresaId = req.body?.empresa_id ? String(req.body.empresa_id) : null;
-      if (empresaId && !empresaInformadaPertenceAoToken(req, empresaId)) {
+      if (!empresaId) {
+        return res.status(400).json({ error: 'empresa_id obrigatório.', code: 'EMPRESA_REQUIRED' });
+      }
+      if (!empresaInformadaPertenceAoToken(req, empresaId)) {
         return res.status(403).json({ error: 'empresa_id não pertence à sessão autenticada.' });
       }
-      if (empresaId) {
-        const emp = await getDb().get(`SELECT id FROM empresas WHERE id = ?`, [empresaId]);
-        if (!emp) return res.status(404).json({ error: 'Empresa não encontrada.' });
-      }
+      const emp = await getDb().get(`SELECT id FROM empresas WHERE id = ?`, [empresaId]);
+      if (!emp) return res.status(404).json({ error: 'Empresa não encontrada.' });
 
       try {
         const order = await createWechatOrder({

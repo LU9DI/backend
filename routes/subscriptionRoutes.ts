@@ -7,7 +7,7 @@ import { autenticarToken, isAdminUser, type AuthRequest } from '../lib/auth.js';
 import { asyncHandler } from '../middleware/errorHandler.js';
 import { markCancelAtPeriodEnd } from '../services/billingService.js';
 import { stripeConfigured, criarPortalSession, setStripeSubscriptionCancelAtPeriodEnd } from '../stripeBilling.js';
-import { mpConfigured } from '../lib/mercadopago.js';
+import { mpConfigured, cancelPreapproval, getPreapproval } from '../lib/mercadopago.js';
 
 function podeGerir(req: AuthRequest, empresaId: string): boolean {
   if (isAdminUser(req.user)) return true;
@@ -64,11 +64,19 @@ export function mountSubscriptionRoutes(app: Express) {
 
       const db = getDb();
 
-      // Se a assinatura é Stripe, o cancelamento precisa ser aplicado na Stripe
-      // antes de marcar o estado local; assim "sem cobrança no próximo ciclo"
-      // corresponde ao comportamento real do gateway.
-      if (stripeConfigured() && emp.stripe_subscription_id) {
-        await setStripeSubscriptionCancelAtPeriodEnd(String(emp.stripe_subscription_id), true);
+      // Cancelamento precisa ser aplicado no gateway antes do estado
+      // local; senão a recorrência continua cobrando. A coluna
+      // stripe_subscription_id também guarda referências paypal:/mp_* —
+      // só id sub_ vai para a Stripe.
+      const subRef = String(emp.stripe_subscription_id || '');
+      if (stripeConfigured() && subRef.startsWith('sub_')) {
+        await setStripeSubscriptionCancelAtPeriodEnd(subRef, true);
+      }
+      const mpPreapprovalId =
+        (emp as any).mp_preapproval_id ||
+        (subRef.startsWith('mp_preapproval:') ? subRef.slice('mp_preapproval:'.length) : null);
+      if (mpConfigured() && mpPreapprovalId) {
+        await cancelPreapproval(String(mpPreapprovalId));
       }
 
       await markCancelAtPeriodEnd(db, emp.id, emp.expira_em || null);
@@ -112,8 +120,22 @@ export function mountSubscriptionRoutes(app: Express) {
         });
       }
 
-      if (stripeConfigured() && emp.stripe_subscription_id) {
-        await setStripeSubscriptionCancelAtPeriodEnd(String(emp.stripe_subscription_id), false);
+      const subRef = String(emp.stripe_subscription_id || '');
+      const mpPreapprovalId =
+        (emp as any).mp_preapproval_id ||
+        (subRef.startsWith('mp_preapproval:') ? subRef.slice('mp_preapproval:'.length) : null);
+      if (mpConfigured() && mpPreapprovalId) {
+        // Preapproval cancelado no MP não é reativável: exige novo checkout.
+        const remote = await getPreapproval(String(mpPreapprovalId)).catch(() => null);
+        if (remote && String(remote.status || '') === 'cancelled') {
+          return res.status(409).json({
+            error: 'A recorrência foi cancelada no Mercado Pago. Faça um novo checkout para reativar.',
+            code: 'PREAPPROVAL_CANCELLED',
+          });
+        }
+      }
+      if (stripeConfigured() && subRef.startsWith('sub_')) {
+        await setStripeSubscriptionCancelAtPeriodEnd(subRef, false);
       }
       await getDb().run(`UPDATE empresas SET cancel_at_period_end = 0 WHERE id = ?`, [emp.id]);
       res.json({

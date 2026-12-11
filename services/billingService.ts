@@ -30,6 +30,29 @@ async function emailDaEmpresa(db: Database, empresaId: string): Promise<string |
   return user?.email || null;
 }
 
+/**
+ * Expiração de renovação somando o saldo vigente: quem renova antes do
+ * vencimento não perde os dias já pagos. Base = max(agora, expira_em
+ * atual) quando a empresa ainda tem acesso; senão, agora.
+ */
+export async function stackedExpiryIso(
+  db: Database,
+  empresaId: string,
+  days: number
+): Promise<string> {
+  let base = Date.now();
+  try {
+    const emp = await db.get('SELECT status, expira_em FROM empresas WHERE id = ?', [empresaId]);
+    if (emp && empresaTemAcesso(emp) && emp.expira_em) {
+      const fim = new Date(emp.expira_em).getTime();
+      if (Number.isFinite(fim) && fim > base) base = fim;
+    }
+  } catch {
+    /* sem leitura, usa agora */
+  }
+  return new Date(base + days * 24 * 60 * 60 * 1000).toISOString();
+}
+
 export async function activatePlan(
   db: Database,
   empresaId: string,
@@ -39,6 +62,10 @@ export async function activatePlan(
   periodEndIso?: string | null
 ) {
   const normalized = normalizePlanDb(planDb);
+  // Empresa inexistente não pode virar ativação fantasma/claim órfão:
+  // o chamador (webhook/capture) libera o claim e o retry reconcilia.
+  const existente = await db.get('SELECT id FROM empresas WHERE id = ?', [empresaId]);
+  if (!existente) throw new Error(`activatePlan: empresa inexistente (${empresaId})`);
   const now = new Date();
   const expira =
     periodEndIso || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();

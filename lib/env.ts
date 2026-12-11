@@ -50,6 +50,9 @@ export function validateEnv(): EnvReport {
   if (isProd && !String(process.env.ADMIN_PASSWORD || '').trim()) {
     errors.push('ADMIN_PASSWORD é obrigatório em produção para criar o primeiro admin.');
   }
+  if (isProd && !String(process.env.ADMIN_EMAIL || '').trim()) {
+    warnings.push('ADMIN_EMAIL ausente em produção — seed do admin não roda e o e-mail admin não fica reservado no cadastro público.');
+  }
 
   if (isProd) {
     const webauthnRpId = process.env.WEBAUTHN_RP_ID?.trim() || '';
@@ -107,7 +110,7 @@ export function validateEnv(): EnvReport {
   }
 
   if (!process.env.SMTP_HOST) {
-    warnings.push('SMTP não configurado — links de reset aparecem só no log do servidor.');
+    warnings.push('SMTP/Resend não configurado — e-mails de reset/verificação NÃO serão enviados (corpo nunca vai para o log).');
   }
 
   return { ok: errors.length === 0, errors, warnings };

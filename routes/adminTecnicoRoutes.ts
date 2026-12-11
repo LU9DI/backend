@@ -4,6 +4,7 @@
  * - Auditoria de críticas retidas
  * - Status de relatórios + fila de retry
  */
+import { timingSafeEqualStr } from '../lib/securityGuards.js';
 import type { Express, Request, Response } from 'express';
 import { getDb } from '../lib/db.js';
 import { requireReviewSchema } from '../lib/migrations.js';
@@ -54,7 +55,7 @@ export function mountAdminTecnicoRoutes(app: Express) {
         const hdr =
           String(req.headers['x-n8n-secret'] || '') ||
           String(req.headers['authorization'] || '').replace(/^Bearer\s+/i, '');
-        if (hdr !== secret) {
+        if (!timingSafeEqualStr(hdr, secret)) {
           await logWebhookEvent(db, {
             source: 'n8n',
             event_type: 'auth_failed',

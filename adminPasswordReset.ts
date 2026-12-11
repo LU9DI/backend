@@ -182,6 +182,9 @@ export function mountAdminPasswordResetRoutes(app: Express, getDb: () => Databas
       if (nova.length < 10) {
         return res.status(400).json({ error: 'A nova senha deve ter pelo menos 10 caracteres.' });
       }
+      if (Buffer.byteLength(nova, 'utf8') > 72) {
+        return res.status(400).json({ error: 'A nova senha deve ter no máximo 72 bytes (limite do bcrypt).' });
+      }
       if (!/\d/.test(nova)) {
         return res.status(400).json({ error: 'A nova senha deve conter pelo menos um número.' });
       }

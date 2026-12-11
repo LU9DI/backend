@@ -5,6 +5,7 @@ import { asyncHandler } from '../middleware/errorHandler.js';
 import { clientIp } from '../lib/reviewFraud.js';
 import {
   ativarTrial,
+  verificarTrialEmail,
   TrialConflictError,
   TrialValidationError,
 } from '../services/trialService.js';
@@ -16,16 +17,33 @@ const trialLimiter = rateLimit({
 });
 
 export function mountTrialRoutes(app: Express) {
-  // Tombstone: o fluxo canônico ativa o trial na hora (e-mail validado por MX + controles de IP).
-  // Links antigos de confirmação por e-mail não são mais emitidos; respondemos 410 explicitamente.
+  // Confirmação de posse do e-mail (produção): link do e-mail ativa o
+  // trial pendente e redireciona para o login do front.
   app.get(
     '/api/trial/verificar',
-    asyncHandler(async (_req: Request, res: Response) => {
-      return res.status(410).json({
-        error:
-          'A confirmação por e-mail não é mais necessária. Seu teste de 7 dias é ativado na hora — acesse o painel com o e-mail e a senha cadastrados.',
-        code: 'TRIAL_EMAIL_CONFIRMATION_RETIRED',
-      });
+    trialLimiter,
+    asyncHandler(async (req: Request, res: Response) => {
+      const appUrl = (process.env.APP_URL || process.env.FRONTEND_URL || '').replace(/\/$/, '');
+      try {
+        await verificarTrialEmail(String(req.query.token || ''));
+        if (appUrl) return res.redirect(302, `${appUrl}/login?verificado=1`);
+        return res.json({ success: true, message: 'E-mail confirmado. Faça login para acessar o painel.' });
+      } catch (e: any) {
+        if (appUrl) return res.redirect(302, `${appUrl}/login?verificado=0`);
+        return res.status(400).json({ error: e?.message || 'Link inválido ou expirado.' });
+      }
+    })
+  );
+  app.post(
+    '/api/trial/verificar',
+    trialLimiter,
+    asyncHandler(async (req: Request, res: Response) => {
+      try {
+        const result = await verificarTrialEmail(String(req.body?.token || ''));
+        return res.json({ success: true, ...result });
+      } catch (e: any) {
+        return res.status(400).json({ error: e?.message || 'Link inválido ou expirado.' });
+      }
     })
   );
   app.post(

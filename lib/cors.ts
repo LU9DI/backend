@@ -19,8 +19,8 @@ function isProductionRuntime(): boolean {
  */
 const EXPOSED_HEADERS = ['Idempotency-Replayed', 'Retry-After'];
 
-export function buildCorsOptions(): CorsOptions {
-  const isProd = isProductionRuntime();
+/** Origens permitidas (CORS + CSRF compartilham a mesma allowlist). */
+export function allowedOrigins(): string[] {
   const fromEnv = (process.env.CORS_ORIGINS || '')
     .split(',')
     .map((s) => s.trim().replace(/\/$/, ''))
@@ -38,7 +38,12 @@ export function buildCorsOptions(): CorsOptions {
   const defaults = [process.env.APP_URL, process.env.FRONTEND_URL]
     .filter(Boolean)
     .map((s) => String(s).replace(/\/$/, ''));
-  const allowlist = [...new Set([...fromEnv, ...defaults, ...renderFrontendOrigins])];
+  return [...new Set([...fromEnv, ...defaults, ...renderFrontendOrigins])];
+}
+
+export function buildCorsOptions(): CorsOptions {
+  const isProd = isProductionRuntime();
+  const allowlist = allowedOrigins();
 
   if (!isProd) return { origin: true, credentials: true, exposedHeaders: EXPOSED_HEADERS };
   if (allowlist.length === 0) {

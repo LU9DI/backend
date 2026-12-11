@@ -17,6 +17,8 @@ import { canonicalTaxId, taxIdValido } from '../lib/cnpj.js';
 import { notifyN8n, queueN8nEvent } from '../lib/n8n.js';
 import { qualifyLead } from './leadAutomation.js';
 import { hashIp } from '../lib/reviewFraud.js';
+import { mailConfigured, enviarEmail } from '../lib/mailer.js';
+import { isReservedAdminEmail } from '../lib/securityGuards.js';
 
 const APP_URL = (process.env.APP_URL || process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
 
@@ -32,7 +34,7 @@ export type TrialInput = {
   ip?: string;
 };
 
-export type TrialResult = { success: true; empresa_id: string; slug: string; link_acesso: string; link_painel: string; expira_em: string; token?: string; tokenPayload?: { id: string; nome_funcionario: string; empresa_id: string } };
+export type TrialResult = { success: true; empresa_id: string; slug: string; link_acesso: string; link_painel: string; expira_em: string; token?: string; tokenPayload?: { id: string; nome_funcionario: string; empresa_id: string }; verification_required?: boolean; message?: string };
 
 export class TrialConflictError extends Error { status = 409; constructor(message = 'Já existe uma conta com estes dados.') { super(message); this.name = 'TrialConflictError'; } }
 export class TrialValidationError extends Error { status = 400; constructor(message: string) { super(message); this.name = 'TrialValidationError'; } }
@@ -102,6 +104,17 @@ export async function ativarTrial(input: TrialInput, db: Database = getDb(), res
   const wpp = normalizarWhatsapp(input.whatsapp || null);
   if (!nome || nome.length < 2) throw new TrialValidationError('Nome da empresa inválido.');
   await assertEmailUsable(email);
+  if (isReservedAdminEmail(email)) {
+    throw new TrialConflictError('Este e-mail já está cadastrado.');
+  }
+  // Em produção o trial só ativa após prova de posse do e-mail
+  // (pré-hijacking: cadastrar e-mail de terceiro com senha própria).
+  const verificationRequired = process.env.NODE_ENV === 'production';
+  if (verificationRequired && !mailConfigured()) {
+    throw new TrialValidationError(
+      'O serviço de confirmação por e-mail está temporariamente indisponível. Tente novamente mais tarde.'
+    );
+  }
   if (input.whatsapp && String(input.whatsapp).trim() && !wpp) throw new TrialValidationError('WhatsApp inválido. Use DDD + número (ex: 11999998888) ou código do país.');
 
   const emailUser = await db.get(`SELECT id FROM usuarios WHERE lower(email) = lower(?) LIMIT 1`, [email]);
@@ -123,13 +136,13 @@ export async function ativarTrial(input: TrialInput, db: Database = getDb(), res
   const expiraEm = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
 
   try {
-    await db.run(`INSERT INTO empresas (id, cnpj, nome_empresa, slug, google_review_url, whatsapp_suporte, status, plan, criado_em, expira_em) VALUES (?, ?, ?, ?, ?, ?, 'trial', 'trial', ?, ?)`, [id, taxId, nome, slug, googleReviewUrl || null, wpp, criadoEm, expiraEm]);
+    await db.run(`INSERT INTO empresas (id, cnpj, nome_empresa, slug, google_review_url, whatsapp_suporte, status, plan, criado_em, expira_em) VALUES (?, ?, ?, ?, ?, ?, ?, 'trial', ?, ?)`, [id, taxId, nome, slug, googleReviewUrl || null, wpp, verificationRequired ? 'trial_pending' : 'trial', criadoEm, expiraEm]);
   } catch (e: any) {
     console.error('[trial] insert empresa:', e?.code, e?.message || e);
     try { await db.run('DELETE FROM trial_registrations WHERE email = ?', [email]); } catch { /* */ }
     if (isUniqueViolation(e)) throw new TrialConflictError();
     try {
-      await db.run(`INSERT INTO empresas (id, cnpj, nome_empresa, status, plan, criado_em, expira_em) VALUES (?, ?, ?, 'trial', 'trial', ?, ?)`, [id, taxId, nome, criadoEm, expiraEm]);
+      await db.run(`INSERT INTO empresas (id, cnpj, nome_empresa, status, plan, criado_em, expira_em) VALUES (?, ?, ?, ?, 'trial', ?, ?)`, [id, taxId, nome, verificationRequired ? 'trial_pending' : 'trial', criadoEm, expiraEm]);
       try { await db.run(`UPDATE empresas SET slug = ? WHERE id = ?`, [slug, id]); } catch { /* */ }
     } catch (e2: any) {
       if (isUniqueViolation(e2)) throw new TrialConflictError();
@@ -165,15 +178,51 @@ export async function ativarTrial(input: TrialInput, db: Database = getDb(), res
 
   const usuario = (await db.get(`SELECT id, nome_funcionario, empresa_id FROM usuarios WHERE email = ? LIMIT 1`, [email])) || (await db.get(`SELECT id, nome_funcionario, empresa_id FROM usuarios WHERE empresa_id = ? LIMIT 1`, [id])) || (await db.get(`SELECT id, nome_funcionario, empresa_id FROM usuarios WHERE id = ?`, [usuarioId]));
   const tokenPayload = { id: String(usuario?.id || usuarioId), nome_funcionario: String(usuario?.nome_funcionario || nome), empresa_id: id };
-  let token: string;
-  try { token = signAccessToken(tokenPayload); if (res) { try { setAuthCookie(res, token); } catch (ce: any) { console.warn('[trial] cookie:', ce?.message || ce); } } } catch (e: any) { console.error('[trial] JWT:', e?.message || e); throw new TrialValidationError('Falha ao gerar token. Verifique JWT_SECRET no Render.'); }
-
-  notificarTrialAtivado({ email, nomeEmpresa: nome, slug, empresaId: id, expiraEm, locale: input.locale }).catch((e) => console.warn('e-mail trial:', e?.message || e));
-  void notificarAdminEvento('trial ativado', 'trial:' + id, {
-    empresa: nome,
-    empresa_id: id,
-    origem: 'cadastro de trial',
-  });
+  let token: string | undefined;
+  if (verificationRequired) {
+    // Conta nasce trial_pending, sem token/cookie. Só o link enviado ao
+    // dono da caixa ativa (token hasheado, uso único, 24h).
+    const rawToken = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    try {
+      await db.exec(`CREATE TABLE IF NOT EXISTS trial_email_verifications (
+        token_hash TEXT PRIMARY KEY,
+        empresa_id TEXT NOT NULL,
+        email TEXT NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL,
+        used_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL
+      )`);
+      await db.run(
+        `INSERT INTO trial_email_verifications (token_hash, empresa_id, email, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`,
+        [tokenHash, id, email, new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(), new Date().toISOString()]
+      );
+      const apiBase = (process.env.API_PUBLIC_URL || APP_URL).replace(/\/$/, '');
+      const link = `${apiBase}/api/trial/verificar?token=${encodeURIComponent(rawToken)}`;
+      const sent = await enviarEmail({
+        to: email,
+        subject: 'Confirme seu e-mail para ativar o teste da Filtra.AI',
+        text: `Olá! Confirme seu e-mail para ativar o teste de 7 dias da Filtra.AI:\n\n${link}\n\nO link expira em 24 horas. Se você não fez este cadastro, ignore esta mensagem.`,
+      });
+      if (!sent.ok) throw new Error(sent.error || 'envio falhou');
+    } catch (e: any) {
+      console.error('[trial] verificação e-mail:', e?.message || e);
+      try { await db.run('DELETE FROM usuarios WHERE id = ?', [usuarioId]); } catch { /* */ }
+      try { await db.run('DELETE FROM empresas WHERE id = ?', [id]); } catch { /* */ }
+      try { await db.run('DELETE FROM trial_registrations WHERE email = ?', [email]); } catch { /* */ }
+      throw new TrialValidationError(
+        'Não foi possível enviar o e-mail de confirmação. Tente novamente mais tarde.'
+      );
+    }
+  } else {
+    try { token = signAccessToken(tokenPayload); if (res) { try { setAuthCookie(res, token); } catch (ce: any) { console.warn('[trial] cookie:', ce?.message || ce); } } } catch (e: any) { console.error('[trial] JWT:', e?.message || e); throw new TrialValidationError('Falha ao gerar token. Verifique JWT_SECRET no Render.'); }
+    notificarTrialAtivado({ email, nomeEmpresa: nome, slug, empresaId: id, expiraEm, locale: input.locale }).catch((e) => console.warn('e-mail trial:', e?.message || e));
+    void notificarAdminEvento('trial ativado', 'trial:' + id, {
+      empresa: nome,
+      empresa_id: id,
+      origem: 'cadastro de trial',
+    });
+  }
   // Trial é também um lead comercial qualificado. O lead é persistido antes dos eventos
   // para que a automação continue resiliente mesmo se n8n estiver dormindo.
   try {
@@ -227,7 +276,50 @@ export async function ativarTrial(input: TrialInput, db: Database = getDb(), res
     console.warn('[trial] lead automation:', e?.message || e);
   }
 
-  notifyN8n('trial.ativado', { empresa_id: id, slug, cnpj: taxId, tax_id: taxId, nome_empresa: nome, email, whatsapp: wpp, google_review_url: googleReviewUrl || null, locale: input.locale || 'pt-BR', expira_em: expiraEm, link_painel: `${APP_URL}/painel/${slug}`, link_avaliacao: `${APP_URL}/avaliacao/${slug}` });
+  if (!verificationRequired) notifyN8n('trial.ativado', { empresa_id: id, slug, cnpj: taxId, tax_id: taxId, nome_empresa: nome, email, whatsapp: wpp, google_review_url: googleReviewUrl || null, locale: input.locale || 'pt-BR', expira_em: expiraEm, link_painel: `${APP_URL}/painel/${slug}`, link_avaliacao: `${APP_URL}/avaliacao/${slug}` });
 
+  if (verificationRequired) {
+    return {
+      success: true,
+      empresa_id: id,
+      slug,
+      link_acesso: `${APP_URL}/avaliacao/${slug}`,
+      link_painel: `${APP_URL}/painel/${slug}`,
+      expira_em: expiraEm,
+      verification_required: true,
+      message: 'Enviamos um link de confirmação para o seu e-mail. O teste ativa após a confirmação.',
+    };
+  }
   return { success: true, empresa_id: id, slug, link_acesso: `${APP_URL}/avaliacao/${slug}`, link_painel: `${APP_URL}/painel/${slug}`, expira_em: expiraEm, token, tokenPayload };
+}
+
+
+/** Ativa o trial pendente a partir do link de confirmação (uso único). */
+export async function verificarTrialEmail(
+  token: string,
+  db: Database = getDb()
+): Promise<{ empresa_id: string; slug: string | null; expira_em: string }> {
+  const raw = String(token || '').trim();
+  if (!raw) throw new TrialValidationError('Link de confirmação inválido.');
+  const tokenHash = crypto.createHash('sha256').update(raw).digest('hex');
+  const row = await db
+    .get(`SELECT empresa_id, expires_at, used_at FROM trial_email_verifications WHERE token_hash = ?`, [tokenHash])
+    .catch(() => null);
+  if (!row || row.used_at || new Date(row.expires_at).getTime() < Date.now()) {
+    throw new TrialValidationError('Link de confirmação inválido ou expirado.');
+  }
+  const emp = await db.get('SELECT id, slug, status FROM empresas WHERE id = ?', [row.empresa_id]);
+  if (!emp) throw new TrialValidationError('Link de confirmação inválido ou expirado.');
+  const expiraEm = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  if (emp.status === 'trial_pending') {
+    await db.run(`UPDATE empresas SET status = 'trial', expira_em = ? WHERE id = ? AND status = 'trial_pending'`, [
+      expiraEm,
+      emp.id,
+    ]);
+  }
+  await db.run(`UPDATE trial_email_verifications SET used_at = ? WHERE token_hash = ? AND used_at IS NULL`, [
+    new Date().toISOString(),
+    tokenHash,
+  ]);
+  return { empresa_id: String(emp.id), slug: emp.slug || null, expira_em: expiraEm };
 }

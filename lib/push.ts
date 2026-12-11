@@ -11,6 +11,7 @@
 import webpush from 'web-push';
 import type { Database } from 'sqlite';
 import crypto from 'crypto';
+import { pushEndpointAllowed } from './securityGuards.js';
 
 let configured = false;
 
@@ -81,12 +82,29 @@ export type PushSubInput = {
 };
 
 export async function saveSubscription(db: Database, input: PushSubInput) {
+  if (!pushEndpointAllowed(input.endpoint)) {
+    const err: any = new Error('endpoint de push não permitido.');
+    err.status = 400;
+    throw err;
+  }
   const now = new Date().toISOString();
   const existing = await db.get(
-    `SELECT id FROM push_subscriptions WHERE endpoint = ?`,
+    `SELECT id, empresa_id, user_id FROM push_subscriptions WHERE endpoint = ?`,
     [input.endpoint]
   );
   if (existing) {
+    // Endpoint de outra empresa/usuário nunca é reassociado (IDOR):
+    // quem conhece o endpoint não rouba a subscription do tenant.
+    const donoEmpresa = existing.empresa_id ? String(existing.empresa_id) : null;
+    const donoUser = existing.user_id ? String(existing.user_id) : null;
+    if (
+      (donoEmpresa && input.empresaId && donoEmpresa !== String(input.empresaId)) ||
+      (donoUser && input.userId && donoUser !== String(input.userId) && donoEmpresa !== String(input.empresaId || ''))
+    ) {
+      const err: any = new Error('endpoint já vinculado a outra conta.');
+      err.status = 409;
+      throw err;
+    }
     await db.run(
       `UPDATE push_subscriptions
        SET p256dh = ?, auth = ?, user_id = COALESCE(?, user_id),
@@ -162,6 +180,7 @@ async function sendOne(
   payload: PushPayload
 ): Promise<'ok' | 'gone' | 'error'> {
   if (!initWebPush()) return 'error';
+  if (!pushEndpointAllowed(String(row.endpoint || ''))) return 'error';
   try {
     await webpush.sendNotification(
       {

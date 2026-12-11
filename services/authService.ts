@@ -17,6 +17,10 @@ export type LoginInput = {
 
 export type LoginResult = {
   success: true;
+  billing_only?: boolean;
+  code?: string;
+  empresa_id?: string;
+  message?: string;
   token: string;
   tokenPayload: { id: string; nome_funcionario: string; empresa_id: string };
 };
@@ -104,22 +108,61 @@ export async function loginEmpresa(
     throw new AuthUnauthorizedError();
   }
 
-  if (String(usuario.empresa_id) !== 'admin') {
-    const empresa = await db.get('SELECT status, expira_em FROM empresas WHERE id = ?', [
-      usuario.empresa_id,
-    ]);
-    if (!empresa || !empresaTemAcesso(empresa)) {
-      await writeAudit(db, {
-        action: 'auth.login_denied_access',
-        actor_user_id: usuario.id,
-        empresa_id: usuario.empresa_id,
-        result: 'denied',
-        ip,
-        user_agent: ua,
-        detail: 'empresa sem acesso vigente',
-      });
-      throw new AuthAccessDeniedError();
-    }
+  // Conta admin nunca entra pelo login de empresa: isso contornava o
+  // MFA do /api/admin/login (token empresa_id='admin' vale como admin).
+  if (String(usuario.empresa_id) === 'admin') {
+    await writeAudit(db, {
+      action: 'auth.login_denied_access',
+      actor_user_id: usuario.id,
+      empresa_id: usuario.empresa_id,
+      result: 'denied',
+      ip,
+      user_agent: ua,
+      detail: 'admin pelo login de empresa recusado',
+    });
+    throw new AuthAccessDeniedError(
+      'Acesso administrativo é pelo painel admin, com MFA quando ativo.'
+    );
+  }
+
+  const empresa = await db.get('SELECT status, expira_em FROM empresas WHERE id = ?', [
+    usuario.empresa_id,
+  ]);
+  if (!empresa) throw new AuthAccessDeniedError();
+  if (!empresaTemAcesso(empresa)) {
+    // Credencial válida de empresa expirada: token escopado 'billing'
+    // (2h), aceito só no checkout da própria empresa. Rotas normais
+    // rejeitam com BILLING_ONLY — sem isto, expirado não renova.
+    const billingPayload = {
+      id: usuario.id,
+      nome_funcionario: usuario.nome_funcionario,
+      empresa_id: usuario.empresa_id,
+      scope: 'billing',
+    };
+    const billingToken = signAccessToken(billingPayload, { expiresIn: '2h' });
+    setAuthCookie(res, billingToken);
+    await writeAudit(db, {
+      action: 'auth.login_billing_only',
+      actor_user_id: usuario.id,
+      empresa_id: usuario.empresa_id,
+      result: 'ok',
+      ip,
+      user_agent: ua,
+      detail: 'empresa sem acesso vigente; token billing emitido',
+    });
+    return {
+      success: true,
+      billing_only: true,
+      code: 'BILLING_ONLY',
+      empresa_id: usuario.empresa_id,
+      message: 'Assinatura expirada. Renove para recuperar o acesso.',
+      token: billingToken,
+      tokenPayload: {
+        id: billingPayload.id,
+        nome_funcionario: billingPayload.nome_funcionario,
+        empresa_id: billingPayload.empresa_id,
+      },
+    };
   }
 
   const tokenPayload = {

@@ -25,6 +25,7 @@ import { logWebhookEvent } from './lib/opsLog.js';
 import { claimWebhookEvent, releaseWebhookEvent, updateWebhookAction } from './lib/webhookIdempotency.js';
 import { autenticarToken, isAdminUser, empresaInformadaPertenceAoToken, type AuthRequest } from './lib/auth.js';
 import { createFiscalDocumentForPayment } from './lib/fiscal.js';
+import { checkoutLimiter } from './lib/rateLimits.js';
 
 async function ensureStripeColumns(db: Database) {
   const cols = (await db.all(`PRAGMA table_info(empresas)`)).map((c: any) => c.name);
@@ -160,11 +161,15 @@ export function mountStripeRoutes(app: Express, getDb: () => Database) {
             return done('block');
           }
           if (stripeStatus === 'active' && empresaId) {
-            const resolved = resolvePlano(planDb || obj.metadata?.plan_db || 'pro');
+            const resolved = resolvePlano(planDb || obj.metadata?.plano || obj.metadata?.plan_db || '');
+            if (!resolved) return done('sem_plano_resolvivel', 'ignored');
+            if (!periodEnd || new Date(periodEnd).getTime() <= Date.now()) {
+              return done('periodo_expirado', 'ignored');
+            }
             await activatePlan(
               db,
               empresaId,
-              resolved?.planDb || planDb || 'pro',
+              resolved.planDb,
               customerId,
               subscriptionId,
               periodEnd
@@ -191,12 +196,24 @@ export function mountStripeRoutes(app: Express, getDb: () => Database) {
             return done('pending', 'ignored');
           }
 
-          if (empresaId && (planDb || type === 'invoice.paid')) {
-            const resolved = resolvePlano(planDb || 'pro');
+          // subscription.created sem status active = sem pagamento
+          // confirmado (incomplete/trialing não ativa plano pago).
+          if (type === 'customer.subscription.created' && String(obj.status || '') !== 'active') {
+            return done('subscription_nao_ativa', 'ignored');
+          }
+          if (type === 'invoice.paid') {
+            const amountPaid = Number(obj.amount_paid ?? 0);
+            const currency = String(obj.currency || '').toLowerCase();
+            if (!(amountPaid > 0) || (currency && currency !== 'brl')) {
+              return done('invoice_sem_pagamento_brl', 'ignored');
+            }
+          }
+          const resolved = resolvePlano(planDb || obj.metadata?.plano || '');
+          if (empresaId && resolved) {
             await activatePlan(
               db,
               empresaId,
-              resolved?.planDb || planDb || 'pro',
+              resolved.planDb,
               customerId,
               subscriptionId,
               periodEnd
@@ -231,6 +248,11 @@ export function mountStripeRoutes(app: Express, getDb: () => Database) {
         if (type === 'charge.refunded') {
           let { empresaId, customerId } = extractFromStripeObject(obj);
           empresaId = await resolveEmpresaId(db, empresaId, customerId);
+          const amount = Number(obj.amount || 0);
+          const refunded = Number(obj.amount_refunded || 0);
+          if (amount > 0 && refunded > 0 && refunded < amount) {
+            return done('refund_parcial', 'ignored');
+          }
           if (empresaId) {
             await blockEmpresa(db, empresaId);
             return done('block_refund');
@@ -305,7 +327,7 @@ export function mountStripeRoutes(app: Express, getDb: () => Database) {
     }
   });
 
-  app.post('/api/checkout', validateBody(schemaCheckout), async (req: Request, res: Response) => {
+  app.post('/api/checkout', checkoutLimiter, validateBody(schemaCheckout), async (req: Request, res: Response) => {
     try {
       if (!stripeConfigured()) {
         return res.status(503).json({
@@ -319,7 +341,13 @@ export function mountStripeRoutes(app: Express, getDb: () => Database) {
       const db = getDb();
       await ensureStripeColumns(db);
 
-      if (empresaId && !empresaInformadaPertenceAoToken(req, empresaId)) {
+      if (!empresaId) {
+        return res.status(400).json({
+          error: 'empresa_id obrigatório. Faça login (ou renove) antes do checkout.',
+          code: 'EMPRESA_REQUIRED',
+        });
+      }
+      if (!empresaInformadaPertenceAoToken(req, empresaId)) {
         return res.status(403).json({ error: 'empresa_id não pertence à sessão autenticada.' });
       }
 
