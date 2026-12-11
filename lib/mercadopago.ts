@@ -10,6 +10,7 @@
 
 import crypto from 'crypto';
 import { resolvePlano, type PlanoDef } from '../stripeBilling.js';
+import { safeProviderPathSegment, mpSignatureFresh } from './securityGuards.js';
 
 const MP_API = 'https://api.mercadopago.com';
 
@@ -407,6 +408,8 @@ export async function createTransparentPayment(opts: {
   qrCodeBase64: string | null;
   ticketUrl: string | null;
   externalReference: string;
+  remoteAmount: number | null;
+  remoteCurrency: string | null;
 }> {
   const plano = resolvePlano(opts.planoKey);
   if (!plano) throw new Error('Plano inválido');
@@ -467,15 +470,30 @@ export async function createTransparentPayment(opts: {
     qrCodeBase64: poi.qr_code_base64 || null,
     ticketUrl: poi.ticket_url || null,
     externalReference: external_reference,
+    remoteAmount: data.transaction_amount != null ? Number(data.transaction_amount) : null,
+    remoteCurrency: data.currency_id ? String(data.currency_id) : null,
   };
 }
 
 export async function getPayment(paymentId: string): Promise<any> {
-  return mpFetch(`/v1/payments/${paymentId}`, { method: 'GET' });
+  return mpFetch(`/v1/payments/${safeProviderPathSegment(paymentId)}`, { method: 'GET' });
 }
 
 export async function getPreapproval(id: string): Promise<any> {
-  return mpFetch(`/preapproval/${id}`, { method: 'GET' });
+  return mpFetch(`/preapproval/${safeProviderPathSegment(id)}`, { method: 'GET' });
+}
+
+/** Cobrança de um ciclo do preapproval (topic subscription_authorized_payment). */
+export async function getAuthorizedPayment(id: string): Promise<any> {
+  return mpFetch(`/authorized_payments/${safeProviderPathSegment(id)}`, { method: 'GET' });
+}
+
+/** Cancela a recorrência no gateway (sem isto o MP continua cobrando). */
+export async function cancelPreapproval(id: string): Promise<any> {
+  return mpFetch(`/preapproval/${safeProviderPathSegment(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify({ status: 'cancelled' }),
+  });
 }
 
 export function verifyMpWebhookSignature(opts: {
@@ -500,6 +518,7 @@ export function verifyMpWebhookSignature(opts: {
   const ts = parts.ts;
   const v1 = parts.v1;
   if (!ts || !v1 || !opts.dataId || !opts.xRequestId) return false;
+  if (!mpSignatureFresh(ts)) return false;
 
   const manifest = `id:${opts.dataId};request-id:${opts.xRequestId};ts:${ts};`;
   const expected = crypto.createHmac('sha256', secret).update(manifest).digest('hex');

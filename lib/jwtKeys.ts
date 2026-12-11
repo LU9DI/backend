@@ -23,6 +23,8 @@ export type JwtPayload = {
   empresa_id: string;
   role?: string;
   platform_admin?: boolean;
+  /** 'billing' = token escopado só para checkout da própria empresa (renovação). */
+  scope?: string;
   kid?: string;
 };
 
@@ -62,11 +64,11 @@ export function requireJwtSecret(): string {
   return secrets[0];
 }
 
-export function signAccessToken(payload: Omit<JwtPayload, 'kid'>): string {
+export function signAccessToken(payload: Omit<JwtPayload, 'kid'>, opts?: { expiresIn?: string }): string {
   const secret = requireJwtSecret();
   const kid = currentKid();
   return jwt.sign({ ...payload, kid }, secret, {
-    expiresIn: expiresIn() as jwt.SignOptions['expiresIn'],
+    expiresIn: (opts?.expiresIn || expiresIn()) as jwt.SignOptions['expiresIn'],
     header: { alg: 'HS256', typ: 'JWT', kid },
   });
 }
@@ -76,7 +78,7 @@ export function verifyAccessToken(token: string): JwtPayload {
   let lastErr: unknown;
   for (const secret of secrets) {
     try {
-      return jwt.verify(token, secret) as JwtPayload;
+      return jwt.verify(token, secret, { algorithms: ['HS256'] }) as JwtPayload;
     } catch (e) {
       lastErr = e;
     }

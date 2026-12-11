@@ -4,14 +4,10 @@ import { getDb } from '../lib/db.js';
 import { planTemRelatorioMensal } from '../lib/plans.js';
 import { n8nConfigured, notifyN8nAsync } from '../lib/n8n.js';
 import { buildRelatorioProfissional, normalizeDestinatarios } from '../services/relatorioProfissional.js';
+import { jobsAuthorized } from '../lib/securityGuards.js';
 
 export function authorizedMonthlyReportJob(req: Pick<Request, 'headers'>): boolean {
-  const secret = process.env.JOBS_SECRET?.trim();
-  if (!secret) return process.env.NODE_ENV !== 'production';
-  const header = String(req.headers.authorization || '');
-  const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  const supplied = String(req.headers['x-jobs-secret'] || '');
-  return bearer === secret || supplied === secret;
+  return jobsAuthorized(req.headers as any);
 }
 
 /**

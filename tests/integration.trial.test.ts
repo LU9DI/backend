@@ -205,12 +205,16 @@ describe('POST /api/reviews', () => {
   });
 });
 
-describe('GET /api/trial/verificar (tombstone)', () => {
-  it('responde 410 com código explícito (confirmação por e-mail aposentada)', async () => {
-    const res = await fetch(`${baseUrl}/api/trial/verificar?token=abc`);
-    assert.equal(res.status, 410);
-    const data = await res.json();
-    assert.equal(data.code, 'TRIAL_EMAIL_CONFIRMATION_RETIRED');
+describe('GET /api/trial/verificar (confirmação de e-mail)', () => {
+  it('token inválido redireciona para login com verificado=0', async () => {
+    const res = await fetch(`${baseUrl}/api/trial/verificar?token=abc`, { redirect: 'manual' });
+    assert.equal(res.status, 302);
+    assert.match(String(res.headers.get('location') || ''), /verificado=0/);
+  });
+
+  it('POST com token inválido responde 400', async () => {
+    const { status, data } = await post('/api/trial/verificar', { token: 'abc' });
+    assert.equal(status, 400);
     assert.ok(data.error);
   });
 });

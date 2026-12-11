@@ -12,6 +12,8 @@ import { initDB, getDb, dbEngine, pingDb, closeDB } from './lib/db.js';
 import { requireJwtSecret, setAuthCookie, autenticarToken } from './lib/auth.js';
 import { jwtRotationStatus } from './lib/jwtKeys.js';
 import { buildCorsOptions } from './lib/cors.js';
+import { csrfProtection } from './middleware/csrf.js';
+import { timingSafeEqualStr } from './lib/securityGuards.js';
 import { notFoundHandler, errorHandler } from './middleware/errorHandler.js';
 import { requestIdMiddleware, securityHeaders } from './middleware/security.js';
 import { latencyMiddleware, getHttpMetrics, getCounters } from './lib/metrics.js';
@@ -160,6 +162,7 @@ app.use((req, res, next) => {
 });
 app.use('/api/n8n/acquisition/email-events', express.raw({ type: 'application/json', limit: '100kb' }));
 app.use(cors(buildCorsOptions()));
+app.use(csrfProtection);
 
 // Keep MCP host-header validation scoped to the MCP endpoint.
 // createMcpExpressApp validates the Host header for every request that
@@ -246,7 +249,7 @@ app.get('/api/metrics', async (req, res) => {
   if (isProductionRuntime()) {
     const secret = (process.env.METRICS_TOKEN || process.env.JOBS_SECRET || '').trim();
     const got = String(req.headers['x-metrics-token'] || req.headers['x-jobs-secret'] || '');
-    if (!secret || got !== secret) {
+    if (!secret || !timingSafeEqualStr(got, secret)) {
       return res.status(401).json({ error: 'Não autorizado.' });
     }
   }

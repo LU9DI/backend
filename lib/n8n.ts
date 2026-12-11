@@ -9,6 +9,7 @@
  *   N8N_TIMEOUT_MS=8000
  */
 
+import { timingSafeEqualStr } from './securityGuards.js';
 import crypto from 'crypto';
 import { enqueueRetry } from './retryQueue.js';
 
@@ -206,7 +207,7 @@ export function verifyInboundSecret(headerVal: string | undefined): boolean {
   if (!expected) {
     return process.env.NODE_ENV !== 'production';
   }
-  return String(headerVal || '').trim() === expected;
+  return timingSafeEqualStr(String(headerVal || '').trim(), expected);
 }
 
 export function n8nStatus() {

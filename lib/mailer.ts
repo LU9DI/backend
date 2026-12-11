@@ -226,11 +226,11 @@ export async function enviarEmail(opts: {
   }
 
   if (!smtpConfigured()) {
-    console.warn('[mail] Sem RESEND_API_KEY e SMTP incompleto');
-    console.log('────────────────────────────────────────────');
-    console.log('📧 E-mail NÃO enviado. Para:', to, 'Assunto:', opts.subject);
-    console.log(opts.text);
-    console.log('────────────────────────────────────────────');
+    // Nunca logar o corpo: e-mails de reset/verificação carregam token
+    // de uso único — quem lê o log resetaria qualquer conta.
+    console.warn(
+      `[mail] Sem RESEND_API_KEY e SMTP incompleto — e-mail NÃO enviado para ${to.replace(/(.{2}).+(@.+)/, '$1***$2')}`
+    );
     return { ok: false, mode: 'console', error: 'Nenhum provedor de e-mail configurado' };
   }
 

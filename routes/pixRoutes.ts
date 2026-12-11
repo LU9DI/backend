@@ -16,12 +16,20 @@ import {
   createPixRecorrente,
   getPayment,
   getPreapproval,
+  getAuthorizedPayment,
   parseExternalRef,
   verifyMpWebhookSignature,
   planoAmountReais,
 } from '../lib/mercadopago.js';
 import { resolvePlano } from '../stripeBilling.js';
-import { activatePlan, blockEmpresa } from '../services/billingService.js';
+import { activatePlan, blockEmpresa, stackedExpiryIso } from '../services/billingService.js';
+import { checkoutLimiter, transparentCheckoutLimiter } from '../lib/rateLimits.js';
+import {
+  amountMatchesCents,
+  isSafeProviderId,
+  pixPollToken,
+  pixPollTokenValid,
+} from '../lib/securityGuards.js';
 import { logWebhookEvent } from '../lib/opsLog.js';
 import { claimPaymentCaptureOnce, completePaymentCapture, releasePaymentCapture } from '../lib/paymentEvents.js';
 import { empresaInformadaPertenceAoToken } from '../lib/auth.js';
@@ -135,7 +143,7 @@ async function activateFromPix(
 ) {
   if (!opts.paymentId) return activateFromPixInternal(db, opts);
   const claimed = await claimPaymentCaptureOnce(db, 'mercadopago', String(opts.paymentId));
-  if (!claimed) return { plan: resolvePlano(opts.planoKey || 'pro')?.planDb, duplicate: true };
+  if (!claimed) return { plan: resolvePlano(opts.planoKey || '')?.planDb, duplicate: true };
   try {
     const result = await activateFromPixInternal(db, opts);
     await completePaymentCapture(db, 'mercadopago', String(opts.paymentId));
@@ -155,10 +163,20 @@ async function activateFromPixInternal(
     preapprovalId?: string | null;
   }
 ) {
-  const plano = resolvePlano(opts.planoKey || 'pro');
-  const days = plano?.interval === 'year' ? 365 : 30;
-  const exp = new Date();
-  exp.setDate(exp.getDate() + days);
+  const plano = resolvePlano(opts.planoKey || '');
+  if (!plano) throw new Error('Plano do pagamento MP não resolvível — ativação recusada.');
+  if (
+    (opts as any).amount !== null &&
+    (opts as any).amount !== undefined &&
+    !amountMatchesCents((opts as any).amount, plano.unitAmount)
+  ) {
+    throw new Error('Valor do pagamento MP diverge do plano — ativação recusada.');
+  }
+  if ((opts as any).currency && String((opts as any).currency).toUpperCase() !== 'BRL') {
+    throw new Error('Moeda do pagamento MP diverge (esperado BRL) — ativação recusada.');
+  }
+  const days = plano.interval === 'year' ? 365 : 30;
+  const exp = new Date(await stackedExpiryIso(db, opts.empresaId, days));
 
   const paymentReference = opts.preapprovalId
     ? `mp_preapproval:${opts.preapprovalId}`
@@ -168,7 +186,7 @@ async function activateFromPixInternal(
   await activatePlan(
     db,
     opts.empresaId,
-    plano?.planDb || 'pro',
+    plano.planDb,
     null,
     paymentReference,
     exp.toISOString()
@@ -184,7 +202,7 @@ async function activateFromPixInternal(
 
   await db.run(
     `UPDATE empresas SET payment_gateway = 'mercadopago', billing_cycle = ? WHERE id = ?`,
-    [plano?.interval === 'year' ? 'year' : 'month', opts.empresaId]
+    [plano.interval === 'year' ? 'year' : 'month', opts.empresaId]
   );
   if (opts.preapprovalId) {
     await db.run(`UPDATE empresas SET mp_preapproval_id = ? WHERE id = ?`, [
@@ -193,7 +211,7 @@ async function activateFromPixInternal(
     ]);
   }
 
-  return { plan: plano?.planDb, expira_em: exp.toISOString() };
+  return { plan: plano.planDb, expira_em: exp.toISOString() };
 }
 
 export function mountPixRoutes(app: Express) {
@@ -239,6 +257,7 @@ export function mountPixRoutes(app: Express) {
 
   app.post(
     '/api/mp/process-payment',
+    transparentCheckoutLimiter,
     asyncHandler(async (req: Request, res: Response) => {
       if (!mpConfigured()) {
         return res.status(503).json({
@@ -254,13 +273,17 @@ export function mountPixRoutes(app: Express) {
       }
 
       const empresaId = req.body?.empresa_id ? String(req.body.empresa_id) : null;
-      if (empresaId && !empresaInformadaPertenceAoToken(req, empresaId)) {
+      if (!empresaId) {
+        return res.status(400).json({
+          error: 'empresa_id obrigatório. Faça login (ou renove) antes do checkout.',
+          code: 'EMPRESA_REQUIRED',
+        });
+      }
+      if (!empresaInformadaPertenceAoToken(req, empresaId)) {
         return res.status(403).json({ error: 'empresa_id não pertence à sessão autenticada.' });
       }
-      if (empresaId) {
-        const emp = await getDb().get(`SELECT id FROM empresas WHERE id = ?`, [empresaId]);
-        if (!emp) return res.status(404).json({ error: 'Empresa não encontrada.' });
-      }
+      const emp = await getDb().get(`SELECT id FROM empresas WHERE id = ?`, [empresaId]);
+      if (!emp) return res.status(404).json({ error: 'Empresa não encontrada.' });
 
       try {
         const created = await createTransparentPayment({
@@ -284,12 +307,16 @@ export function mountPixRoutes(app: Express) {
           external_reference: created.externalReference,
         });
 
-        if ((created.status === 'approved' || created.status === 'authorized') && empresaId) {
+        // 'authorized' ainda não é pagamento liquidado: só 'approved' ativa,
+        // conferindo valor/moeda remotos contra o plano (não contra si mesmo).
+        if (created.status === 'approved' && empresaId) {
           await activateFromPix(db, {
             empresaId,
             planoKey: plano,
             paymentId: created.paymentId,
-          });
+            amount: created.remoteAmount,
+            currency: created.remoteCurrency,
+          } as any);
         }
 
         res.json({
@@ -307,6 +334,7 @@ export function mountPixRoutes(app: Express) {
           ticket_url: created.ticketUrl,
           approved: created.status === 'approved',
           poll_url: `/api/pix/payment/${created.paymentId}`,
+          poll_token: pixPollToken(created.paymentId),
         });
       } catch (e: any) {
         console.error('[pix] process-payment', e?.message || e, e?.body);
@@ -317,6 +345,7 @@ export function mountPixRoutes(app: Express) {
 
   app.post(
     '/api/pix/avulso',
+    checkoutLimiter,
     asyncHandler(async (req: Request, res: Response) => {
       if (!mpConfigured()) {
         return res.status(503).json({
@@ -327,13 +356,17 @@ export function mountPixRoutes(app: Express) {
       if (!resolvePlano(plano)) return res.status(400).json({ error: 'Plano inválido.' });
 
       const empresaId = req.body?.empresa_id ? String(req.body.empresa_id) : null;
-      if (empresaId && !empresaInformadaPertenceAoToken(req, empresaId)) {
+      if (!empresaId) {
+        return res.status(400).json({
+          error: 'empresa_id obrigatório. Faça login (ou renove) antes do checkout.',
+          code: 'EMPRESA_REQUIRED',
+        });
+      }
+      if (!empresaInformadaPertenceAoToken(req, empresaId)) {
         return res.status(403).json({ error: 'empresa_id não pertence à sessão autenticada.' });
       }
-      if (empresaId) {
-        const emp = await getDb().get(`SELECT id FROM empresas WHERE id = ?`, [empresaId]);
-        if (!emp) return res.status(404).json({ error: 'Empresa não encontrada.' });
-      }
+      const emp = await getDb().get(`SELECT id FROM empresas WHERE id = ?`, [empresaId]);
+      if (!emp) return res.status(404).json({ error: 'Empresa não encontrada.' });
 
       try {
         const created = await createPixAvulso({
@@ -373,6 +406,7 @@ export function mountPixRoutes(app: Express) {
           ticket_url: created.ticketUrl,
           expires_at: created.expiresAt,
           poll_url: `/api/pix/payment/${created.paymentId}`,
+          poll_token: pixPollToken(created.paymentId),
         });
       } catch (e: any) {
         console.error('[pix] avulso falhou:', e?.message || e);
@@ -384,6 +418,7 @@ export function mountPixRoutes(app: Express) {
 
   app.post(
     '/api/pix/agendado',
+    checkoutLimiter,
     asyncHandler(async (req: Request, res: Response) => {
       if (!mpConfigured()) {
         return res.status(503).json({ error: 'Pix não configurado (MP_ACCESS_TOKEN).' });
@@ -398,9 +433,17 @@ export function mountPixRoutes(app: Express) {
       }
 
       const empresaId = req.body?.empresa_id ? String(req.body.empresa_id) : null;
-      if (empresaId && !empresaInformadaPertenceAoToken(req, empresaId)) {
+      if (!empresaId) {
+        return res.status(400).json({
+          error: 'empresa_id obrigatório. Faça login (ou renove) antes do checkout.',
+          code: 'EMPRESA_REQUIRED',
+        });
+      }
+      if (!empresaInformadaPertenceAoToken(req, empresaId)) {
         return res.status(403).json({ error: 'empresa_id não pertence à sessão autenticada.' });
       }
+      const emp = await getDb().get(`SELECT id FROM empresas WHERE id = ?`, [empresaId]);
+      if (!emp) return res.status(404).json({ error: 'Empresa não encontrada.' });
       try {
         const created = await createPixAgendado({
           planoKey: plano,
@@ -439,6 +482,7 @@ export function mountPixRoutes(app: Express) {
           ticket_url: created.ticketUrl,
           expires_at: created.expiresAt,
           poll_url: `/api/pix/payment/${created.paymentId}`,
+          poll_token: pixPollToken(created.paymentId),
         });
       } catch (e: any) {
         console.error('[pix] agendado falhou:', e?.message || e);
@@ -449,6 +493,7 @@ export function mountPixRoutes(app: Express) {
 
   app.post(
     '/api/pix/recorrente',
+    checkoutLimiter,
     asyncHandler(async (req: Request, res: Response) => {
       if (!mpConfigured()) {
         return res.status(503).json({ error: 'Pix não configurado (MP_ACCESS_TOKEN).' });
@@ -463,9 +508,17 @@ export function mountPixRoutes(app: Express) {
       }
 
       const empresaId = req.body?.empresa_id ? String(req.body.empresa_id) : null;
-      if (empresaId && !empresaInformadaPertenceAoToken(req, empresaId)) {
+      if (!empresaId) {
+        return res.status(400).json({
+          error: 'empresa_id obrigatório. Faça login (ou renove) antes do checkout.',
+          code: 'EMPRESA_REQUIRED',
+        });
+      }
+      if (!empresaInformadaPertenceAoToken(req, empresaId)) {
         return res.status(403).json({ error: 'empresa_id não pertence à sessão autenticada.' });
       }
+      const emp = await getDb().get(`SELECT id FROM empresas WHERE id = ?`, [empresaId]);
+      if (!emp) return res.status(404).json({ error: 'Empresa não encontrada.' });
       try {
         const created = await createPixRecorrente({
           planoKey: plano,
@@ -508,13 +561,26 @@ export function mountPixRoutes(app: Express) {
 
   app.get(
     '/api/pix/payment/:id',
+    checkoutLimiter,
     asyncHandler(async (req: Request, res: Response) => {
       if (!mpConfigured()) {
         return res.status(503).json({ error: 'Pix não configurado.' });
       }
       const id = String(req.params.id);
+      if (!isSafeProviderId(id)) return res.status(400).json({ error: 'id inválido.' });
       const db = getDb();
       await ensurePixTables(db);
+
+      // Polling público NUNCA ativa plano nem vaza QR/empresa/valor:
+      // detalhe só com poll_token da criação ou JWT da própria empresa.
+      const record = await db.get(
+        `SELECT empresa_id, plano_key, amount, status FROM pix_payments WHERE id = ?`,
+        [id]
+      );
+      const pollToken = String(req.headers['x-poll-token'] || req.query.poll_token || '');
+      const autorizado =
+        pixPollTokenValid(id, pollToken) ||
+        Boolean(record?.empresa_id && empresaInformadaPertenceAoToken(req, String(record.empresa_id)));
 
       let remote: any;
       try {
@@ -526,36 +592,26 @@ export function mountPixRoutes(app: Express) {
             id,
             kind: 'recorrente',
             status: remote.status,
-            preapproval: true,
-            init_point: remote.init_point || remote.sandbox_init_point,
+            approved: false,
+            ...(autorizado
+              ? { preapproval: true, init_point: remote.init_point || remote.sandbox_init_point }
+              : {}),
           });
-        } catch (e: any) {
-          return res.status(404).json({ error: e?.message || 'Pagamento não encontrado' });
+        } catch {
+          return res.status(404).json({ error: 'Pagamento não encontrado' });
         }
       }
 
       const status = String(remote.status || '');
-      const parsed = parseExternalRef(remote.external_reference);
-      const empresaId = remote.metadata?.empresa_id || parsed.empresaId || null;
-      const planoKey = remote.metadata?.plano || parsed.planoKey || null;
-
       await db.run(`UPDATE pix_payments SET status = ?, updated_at = ? WHERE id = ?`, [
         status,
         new Date().toISOString(),
         id,
       ]);
 
-      if ((status === 'approved' || status === 'authorized') && empresaId) {
-        const emp = await db.get(`SELECT id, status, plan FROM empresas WHERE id = ?`, [empresaId]);
-        if (emp && emp.status !== 'ativo') {
-          await activateFromPix(db, {
-            empresaId: String(empresaId),
-            planoKey,
-            paymentId: id,
-          });
-        }
+      if (!autorizado) {
+        return res.json({ id, status, approved: status === 'approved' });
       }
-
       const poi = remote.point_of_interaction?.transaction_data || {};
       res.json({
         id,
@@ -577,7 +633,15 @@ export function mountPixRoutes(app: Express) {
 
       const body = req.body || {};
       const type = String(body.type || body.action || body.topic || '');
-      const dataId = String(body.data?.id || body.id || (body as any)['data.id'] || '').trim();
+      const topic = String(req.query.topic || body.topic || type || '');
+      // O id assinado no manifest é o data.id da query (ou do body);
+      // processar outro id (query.id trocado) é replay com id trocado.
+      const signedId = String(
+        (req.query as any)['data.id'] || body.data?.id || (body as any)['data.id'] || ''
+      ).trim();
+      const bodyId = String(body.data?.id || body.id || '').trim();
+      const queryId = String(req.query.id || '').trim();
+      const dataId = signedId || bodyId || queryId;
 
       const xSig = (req.headers['x-signature'] as string) || '';
       const xReq = (req.headers['x-request-id'] as string) || '';
@@ -593,7 +657,7 @@ export function mountPixRoutes(app: Express) {
         const okSig = verifyMpWebhookSignature({
           xSignature: xSig,
           xRequestId: xReq,
-          dataId: dataId || null,
+          dataId: signedId || null,
         });
         if (!okSig) {
           await logWebhookEvent(db, {
@@ -604,26 +668,76 @@ export function mountPixRoutes(app: Express) {
           });
           return res.status(401).json({ error: 'Assinatura inválida' });
         }
+        if (queryId && signedId && queryId !== signedId) {
+          return res.status(401).json({ error: 'id divergente do assinado' });
+        }
       }
 
-      const topic = String(req.query.topic || body.topic || type || '');
-      const qid = String(req.query.id || dataId || '').trim();
-
       try {
+        // Ciclos da recorrência: cada cobrança gera um authorized_payment
+        // (claim por payment do ciclo — mês 2+ renova, sem duplicate eterno).
+        if (topic.includes('subscription_authorized_payment') || type.includes('subscription_authorized_payment')) {
+          if (!dataId || !isSafeProviderId(dataId)) return res.json({ ok: true, action: 'no_id' });
+          const authorized = await getAuthorizedPayment(dataId);
+          const preapprovalId = String(authorized.preapproval_id || '');
+          const paymentId = String(authorized.payment?.id || authorized.payment_id || '');
+          const authStatus = String(authorized.status || '');
+          if (!preapprovalId || !paymentId) {
+            return res.json({ ok: true, action: 'authorized_payment_sem_vinculo' });
+          }
+          const record = await db.get(
+            `SELECT empresa_id, plano_key, amount FROM pix_payments WHERE preapproval_id = ? OR id = ?`,
+            [preapprovalId, preapprovalId]
+          );
+          if (!record?.empresa_id || !record?.plano_key) {
+            return res.json({ ok: true, action: 'preapproval_sem_registro' });
+          }
+          const remote = await getPayment(paymentId);
+          const status = String(remote.status || '');
+          if (status === 'approved' && (authStatus === 'processed' || authStatus === 'approved' || !authStatus)) {
+            const result = await activateFromPix(db, {
+              empresaId: String(record.empresa_id),
+              planoKey: String(record.plano_key),
+              paymentId,
+              preapprovalId,
+              amount: remote.transaction_amount,
+              currency: remote.currency_id,
+            } as any);
+            return res.json({ ok: true, action: 'activate_cycle', ...result });
+          }
+          return res.json({ ok: true, action: 'cycle_status', status });
+        }
+
+        // Preapproval autorizado NÃO é cobrança: não ativa antes do
+        // primeiro authorized_payment aprovado.
+        if (topic.includes('subscription_preapproval') || type.includes('subscription_preapproval')) {
+          return res.json({ ok: true, action: 'preapproval_aguardando_cobranca' });
+        }
+
         if (
           topic.includes('payment') ||
           type.includes('payment') ||
           type === 'payment.updated' ||
           type === 'payment.created'
         ) {
-          const paymentId = qid || dataId;
-          if (!paymentId) return res.json({ ok: true, action: 'no_id' });
+          const paymentId = dataId;
+          if (!paymentId || !isSafeProviderId(paymentId)) return res.json({ ok: true, action: 'no_id' });
 
           const remote = await getPayment(paymentId);
           const status = String(remote.status || '');
           const parsed = parseExternalRef(remote.external_reference);
-          const empresaId = remote.metadata?.empresa_id || parsed.empresaId || null;
-          const planoKey = remote.metadata?.plano || parsed.planoKey || null;
+          const record = await db.get(
+            `SELECT empresa_id, plano_key, amount FROM pix_payments WHERE id = ?`,
+            [paymentId]
+          );
+          // Registro do servidor manda; metadata/external_reference só
+          // conferem. Sem registro, não ativa (fail-closed).
+          const empresaId = record?.empresa_id || null;
+          const planoKey = record?.plano_key || null;
+          const metaEmpresa = remote.metadata?.empresa_id || parsed.empresaId || null;
+          if (empresaId && metaEmpresa && String(metaEmpresa) !== String(empresaId)) {
+            return res.json({ ok: true, action: 'empresa_divergente' });
+          }
 
           await db.run(`UPDATE pix_payments SET status = ?, updated_at = ? WHERE id = ?`, [
             status,
@@ -631,12 +745,14 @@ export function mountPixRoutes(app: Express) {
             paymentId,
           ]);
 
-          if (status === 'approved' && empresaId) {
+          if (status === 'approved' && empresaId && planoKey) {
             const result = await activateFromPix(db, {
               empresaId: String(empresaId),
-              planoKey,
+              planoKey: String(planoKey),
               paymentId,
-            });
+              amount: remote.transaction_amount,
+              currency: remote.currency_id,
+            } as any);
             await logWebhookEvent(db, {
               source: 'mercadopago',
               event_type: type || topic,
@@ -647,14 +763,23 @@ export function mountPixRoutes(app: Express) {
           }
 
           if (['refunded', 'charged_back'].includes(status) && empresaId) {
-            await blockEmpresa(db, String(empresaId), { notify: true, tipo: 'assinatura' });
-            await logWebhookEvent(db, {
-              source: 'mercadopago',
-              event_type: type || topic,
-              status: 'ok',
-              detail: `block ${status} ${empresaId}`,
-            });
-            return res.json({ ok: true, action: 'block' });
+            // Refund parcial não derruba; e só bloqueia se este pagamento
+            // é a referência vigente da empresa.
+            const refunded = Number(remote.transaction_amount_refunded || 0);
+            const total = Number(remote.transaction_amount || 0);
+            const parcial = status === 'refunded' && refunded > 0 && total > 0 && refunded < total;
+            const emp = await db.get(
+              `SELECT stripe_subscription_id FROM empresas WHERE id = ?`,
+              [String(empresaId)]
+            );
+            const vigente =
+              String(emp?.stripe_subscription_id || '') === `mp_pix:${paymentId}` ||
+              String(emp?.stripe_subscription_id || '').startsWith('mp_preapproval:');
+            if (!parcial && vigente) {
+              await blockEmpresa(db, String(empresaId), { notify: true, tipo: 'assinatura' });
+              return res.json({ ok: true, action: 'block' });
+            }
+            return res.json({ ok: true, action: parcial ? 'refund_parcial' : 'refund_sem_vigencia' });
           }
 
           await logWebhookEvent(db, {

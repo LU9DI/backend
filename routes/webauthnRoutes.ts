@@ -11,6 +11,7 @@ import {
   type AuthRequest,
 } from '../lib/auth.js';
 import { asyncHandler } from '../middleware/errorHandler.js';
+import { empresaTemAcesso } from '../services/billingService.js';
 import {
   ensureWebAuthnSchema,
   registrationOptions,
@@ -138,18 +139,44 @@ export function mountWebAuthnRoutes(app: Express) {
           signature: String(signature),
         });
 
+        // Passkey não contorna MFA do admin nem concede acesso a empresa
+        // expirada (nesse caso, só token billing para renovar).
+        let scope: string | undefined;
+        if (String(user.empresa_id) === 'admin') {
+          const row = await db
+            .get('SELECT mfa_enabled FROM usuarios WHERE id = ?', [user.id])
+            .catch(() => null);
+          if (row?.mfa_enabled) {
+            return res.status(403).json({
+              error: 'Admin com MFA deve entrar pelo painel admin.',
+              code: 'MFA_REQUIRED',
+            });
+          }
+        } else {
+          const empresa = await db.get('SELECT status, expira_em FROM empresas WHERE id = ?', [
+            user.empresa_id,
+          ]);
+          if (!empresa || !empresaTemAcesso(empresa)) scope = 'billing';
+        }
         const tokenPayload = {
           id: user.id,
           nome_funcionario: user.nome_funcionario,
           empresa_id: user.empresa_id,
+          ...(scope ? { scope } : {}),
         };
-        const token = signAccessToken(tokenPayload);
+        const token = signAccessToken(
+          tokenPayload,
+          scope ? { expiresIn: '2h' } : undefined
+        );
         setAuthCookie(res, token);
         res.json({
           success: true,
           token,
           tokenPayload,
           auth: 'webauthn',
+          ...(scope
+            ? { billing_only: true, code: 'BILLING_ONLY', empresa_id: user.empresa_id }
+            : {}),
         });
       } catch (e: any) {
         res.status(401).json({ error: e.message || 'Biometria rejeitada.' });

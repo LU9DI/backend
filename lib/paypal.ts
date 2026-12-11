@@ -8,6 +8,7 @@
  *   PAYPAL_WEBHOOK_ID=   (ID do webhook no Developer Dashboard)
  */
 import { resolvePlano, type PlanoDef } from '../stripeBilling.js';
+import { safeProviderPathSegment } from './securityGuards.js';
 
 function baseUrl(): string {
   const mode = (process.env.PAYPAL_MODE || 'sandbox').toLowerCase();
@@ -169,15 +170,18 @@ export async function createPayPalOrder(opts: {
 
 export async function capturePayPalOrder(orderId: string): Promise<{
   status: string;
+  captureStatus?: string | null;
+  orderStatus?: string | null;
   captureId?: string;
   amount?: string;
+  currency?: string | null;
   customId?: string | null;
   invoiceId?: string | null;
   orderId: string;
 }> {
   if (!paypalConfigured()) throw new Error('PayPal não configurado');
   const token = await accessToken();
-  const res = await fetch(`${baseUrl()}/v2/checkout/orders/${orderId}/capture`, {
+  const res = await fetch(`${baseUrl()}/v2/checkout/orders/${safeProviderPathSegment(orderId)}/capture`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -196,9 +200,14 @@ export async function capturePayPalOrder(orderId: string): Promise<{
   const unit = data?.purchase_units?.[0];
   const cap = unit?.payments?.captures?.[0];
   return {
-    status: data.status || cap?.status || 'UNKNOWN',
+    // O status do CAPTURE manda: ordem COMPLETED com capture PENDING
+    // ainda não liquidou e não pode ativar plano.
+    status: cap?.status || data.status || 'UNKNOWN',
+    captureStatus: cap?.status || null,
+    orderStatus: data.status || null,
     captureId: cap?.id,
-    amount: cap?.amount?.value,
+    amount: cap?.amount?.value ?? unit?.amount?.value,
+    currency: cap?.amount?.currency_code ?? unit?.amount?.currency_code ?? null,
     customId: unit?.custom_id || null,
     invoiceId: unit?.invoice_id || null,
     orderId: data.id || orderId,
@@ -207,7 +216,7 @@ export async function capturePayPalOrder(orderId: string): Promise<{
 
 export async function getPayPalOrderSummary(orderId: string) {
   const token = await accessToken();
-  const res = await fetch(`${baseUrl()}/v2/checkout/orders/${orderId}`, {
+  const res = await fetch(`${baseUrl()}/v2/checkout/orders/${safeProviderPathSegment(orderId)}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   const data = await res.json();
@@ -215,9 +224,12 @@ export async function getPayPalOrderSummary(orderId: string) {
   const unit = data?.purchase_units?.[0];
   const cap = unit?.payments?.captures?.[0];
   return {
-    status: data.status || cap?.status || 'UNKNOWN',
+    status: cap?.status || data.status || 'UNKNOWN',
+    captureStatus: cap?.status || null,
+    orderStatus: data.status || null,
     captureId: cap?.id,
-    amount: cap?.amount?.value,
+    amount: cap?.amount?.value ?? unit?.amount?.value,
+    currency: cap?.amount?.currency_code ?? unit?.amount?.currency_code ?? null,
     customId: unit?.custom_id || null,
     invoiceId: unit?.invoice_id || null,
     orderId: data.id || orderId,

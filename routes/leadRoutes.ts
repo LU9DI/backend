@@ -79,10 +79,22 @@ export function mountLeadRoutes(app: Express) {
           res
         );
         await recordLeadConsent(email, source);
+        if (result.verification_required) {
+          const { token: _t, tokenPayload: _tp, ...rest } = result as any;
+          return res.status(201).json({ ...rest, lead_captured: true });
+        }
         return res.status(201).json({ ...result, lead_captured: true });
       } catch (e: any) {
         if (e instanceof TrialConflictError || e?.name === 'TrialConflictError') {
-          return res.status(409).json({ error: e.message || 'Este e-mail ou IP já utilizou o período de testes.' });
+          // Resposta genérica idêntica à de cadastro novo (anti-enumeração
+          // e anti-pré-hijacking): não confirma se o e-mail já existe.
+          return res.status(201).json({
+            success: true,
+            lead_captured: true,
+            verification_required: true,
+            message:
+              'Se o e-mail puder ser cadastrado, enviaremos um link de confirmação para ativar o teste. Verifique sua caixa de entrada.',
+          });
         }
         if (e instanceof TrialValidationError || e?.name === 'TrialValidationError') {
           return res.status(400).json({ error: e.message });
