@@ -185,13 +185,13 @@ export const promisesMoney = (body: string) =>
 export function decideSend(input: {
   level: number; pausedAll?: boolean; pausedCategory?: boolean; optOut?: boolean;
   humanRequested?: boolean; lastInboundAt?: string | null; nowMs?: number;
-  text?: string; templateName?: string | null;
+  text?: string; templateName?: string | null; approvedDraft?: boolean;
 }): { allow: boolean; mode: 'text' | 'template' | null; reason: string } {
   if (input.pausedAll) return { allow: false, mode: null, reason: 'kill_switch' };
   if (input.pausedCategory) return { allow: false, mode: null, reason: 'category_paused' };
   if (input.optOut) return { allow: false, mode: null, reason: 'opt_out' };
   if (input.humanRequested) return { allow: false, mode: null, reason: 'human_requested' };
-  if (input.level < 2) return { allow: false, mode: null, reason: 'level_below_2' };
+  if (input.level < 2 && !input.approvedDraft) return { allow: false, mode: null, reason: 'level_below_2' };
   if (input.level === 2 && input.text && promisesMoney(input.text)) return { allow: false, mode: null, reason: 'money_promise_level_2' };
   const last = input.lastInboundAt ? Date.parse(input.lastInboundAt) : NaN;
   const within24h = Number.isFinite(last) && (input.nowMs ?? Date.now()) - last < 24 * 3600 * 1000;
@@ -269,7 +269,7 @@ export async function exchangeCode(code: string, fetchImpl: FetchImpl = fetch, e
 
 export async function sendWhatsapp(input: {
   empresaId: string; to: string; category: WaCategory; text?: string;
-  templateName?: string; templateLanguage?: string; actionIntent?: string; plan?: string;
+  templateName?: string; templateLanguage?: string; actionIntent?: string; plan?: string | null; approvedDraft?: boolean;
 }, db?: WaDb, fetchImpl: FetchImpl = fetch, env: NodeJS.ProcessEnv = process.env) {
   const d = dbOf(db);
   const conn = await getConnection(input.empresaId, d);
@@ -293,7 +293,7 @@ export async function sendWhatsapp(input: {
     optOut: pend ? Number(pend.opt_out) === 1 : false,
     humanRequested: pend ? Number(pend.human_requested) === 1 : false,
     lastInboundAt: pend?.last_inbound_at || null,
-    text: input.text, templateName: input.templateName,
+    text: input.text, templateName: input.templateName, approvedDraft: input.approvedDraft,
   });
   if (!decision.allow) {
     await audit(input.empresaId, 'whatsapp.send_blocked', { category: input.category, reason: decision.reason, level: perm.level }, pend?.id || null, d);
@@ -455,7 +455,8 @@ export async function tokenBudgetState(empresaId: string, pendenciaId: string, p
 const publicPendencia = (r: any) => ({
   id: r.id, customer_phone: r.customer_phone, category: r.category, status: r.status,
   last_inbound_at: r.last_inbound_at, opt_out: Number(r.opt_out) === 1,
-  human_requested: Number(r.human_requested) === 1, created_at: r.created_at, updated_at: r.updated_at,
+  human_requested: Number(r.human_requested) === 1, summary: r.summary ?? null,
+  confidence: r.confidence ?? null, created_at: r.created_at, updated_at: r.updated_at,
 });
 export async function listPendencias(empresaId: string,
   opts: { status?: string; category?: string; limit?: number; offset?: number } = {}, db?: WaDb) {
