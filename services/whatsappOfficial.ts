@@ -68,6 +68,16 @@ export async function ensureWhatsappSchema(db?: WaDb) {
   await d.exec(`CREATE TABLE IF NOT EXISTS whatsapp_audit (
     id TEXT PRIMARY KEY, empresa_id TEXT NOT NULL, pendencia_id TEXT,
     event TEXT NOT NULL, details_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL)`);
+  await d.exec(`CREATE TABLE IF NOT EXISTS whatsapp_usage_monthly (
+    empresa_id TEXT NOT NULL, month TEXT NOT NULL, messages_sent INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL, PRIMARY KEY (empresa_id, month))`);
+  await d.exec(`CREATE TABLE IF NOT EXISTS whatsapp_response_cache (
+    empresa_id TEXT NOT NULL, category TEXT NOT NULL, text_hash TEXT NOT NULL,
+    response TEXT NOT NULL, expires_at TEXT NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY (empresa_id, category, text_hash))`);
+  await d.exec(`CREATE TABLE IF NOT EXISTS whatsapp_token_usage (
+    id TEXT PRIMARY KEY, empresa_id TEXT NOT NULL, pendencia_id TEXT,
+    tokens INTEGER NOT NULL, created_at TEXT NOT NULL)`);
 }
 
 export async function audit(empresaId: string, event: string, details: Record<string, unknown> = {}, pendenciaId: string | null = null, db?: WaDb) {
@@ -255,7 +265,7 @@ export async function exchangeCode(code: string, fetchImpl: FetchImpl = fetch, e
 
 export async function sendWhatsapp(input: {
   empresaId: string; to: string; category: WaCategory; text?: string;
-  templateName?: string; templateLanguage?: string; actionIntent?: string;
+  templateName?: string; templateLanguage?: string; actionIntent?: string; plan?: string;
 }, db?: WaDb, fetchImpl: FetchImpl = fetch, env: NodeJS.ProcessEnv = process.env) {
   const d = dbOf(db);
   const conn = await getConnection(input.empresaId, d);
@@ -285,6 +295,12 @@ export async function sendWhatsapp(input: {
     await audit(input.empresaId, 'whatsapp.send_blocked', { category: input.category, reason: decision.reason, level: perm.level }, pend?.id || null, d);
     return { ok: false, reason: decision.reason, level: perm.level };
   }
+  const usage = await getWhatsappUsage(input.empresaId, input.plan, d, env);
+  if (usage.messages_sent >= usage.messages_limit) {
+    if (pend) await d.run(`UPDATE whatsapp_pendencias SET status='escalada', human_requested=1, updated_at=? WHERE id=?`, [now(), pend.id]);
+    await audit(input.empresaId, 'whatsapp.quota_exceeded', { category: input.category, plan: usage.plan, limit: usage.messages_limit }, pend?.id || null, d);
+    return { ok: false, reason: 'quota_exceeded', escalated: true, usage };
+  }
   const token = decryptToken(String(conn.token_encrypted), env);
   const payload = decision.mode === 'template'
     ? { messaging_product: 'whatsapp', to: input.to, type: 'template', template: { name: input.templateName, language: { code: input.templateLanguage || 'pt_BR' } } }
@@ -303,8 +319,155 @@ export async function sendWhatsapp(input: {
   await d.run(`INSERT INTO whatsapp_messages (id, empresa_id, pendencia_id, wa_message_id, direction, body, status, created_at)
     VALUES (?, ?, ?, ?, 'outbound', ?, 'sent', ?)`,
     [uid(), input.empresaId, pend?.id || null, waId, input.text || `template:${input.templateName}`, now()]);
+  await recordMessageSent(input.empresaId, d);
+  // Limitador de tokens da pendência sem atrapalhar a resolução: o envio
+  // nunca é bloqueado por tokens; >=80% sinaliza resumir, >=100% escala
+  // para humano (auditoria + status), mantendo o cliente respondido.
+  const tokenState = pend ? await tokenBudgetState(input.empresaId, pend.id, input.plan, d, env)
+    .catch(() => null) : null;
+  if (tokenState && tokenState.action !== 'ok') {
+    if (tokenState.action === 'escalate' && pend) {
+      await d.run(`UPDATE whatsapp_pendencias SET status='escalada', human_requested=1, updated_at=? WHERE id=?`,
+        [now(), pend.id]).catch(() => undefined);
+    }
+    await audit(input.empresaId, 'whatsapp.token_budget_' + tokenState.action,
+      { category: input.category, used: tokenState.used, budget: tokenState.budget }, pend?.id || null, d);
+  }
+  // Cache da resposta enviada, chaveada pela última mensagem do cliente:
+  // repetição equivalente pode reusar sem gastar tokens de IA.
+  if (pend && input.text) {
+    const inbound = (await d.all(
+      'SELECT * FROM whatsapp_messages WHERE empresa_id=? AND pendencia_id=? AND direction=?',
+      [input.empresaId, pend.id, 'inbound']).catch(() => []))
+      .sort((a: any, b: any) => String(b.created_at).localeCompare(String(a.created_at)))[0];
+    if (inbound?.body) {
+      await putCachedResponse(input.empresaId, input.category, String(inbound.body),
+        input.text, input.plan, d, env).catch(() => undefined);
+    }
+  }
   await audit(input.empresaId, 'whatsapp.sent', { category: input.category, mode: decision.mode, level: perm.level }, pend?.id || null, d);
-  return { ok: true, waMessageId: waId, mode: decision.mode, level: perm.level };
+  return { ok: true, waMessageId: waId, mode: decision.mode, level: perm.level,
+    token_budget: tokenState };
+}
+
+/* ------------------------------------------- cotas, cache, tokens, leitura */
+/** Defaults por plano; ajuste sem código via WA_QUOTA_<PLANO>_MESSAGES,
+ * WA_TOKEN_BUDGET_<PLANO> e WA_CACHE_TTL_<PLANO>_HOURS. Plano desconhecido
+ * usa defaults de trial. Nível do Dot NÃO depende do plano. */
+// Calibrado 14/12/2026: planos inicial R$69,90, pro R$109,90, ultra
+// R$199,90, corporativo R$499,90, rei R$999,90. Meta Brasil (out/2026):
+// service/utility R$0,035/msg entregue, 1.000 service/mês grátis por
+// número; marketing R$0,3217 fora do escopo. Quem paga a Meta ainda é
+// decisão do Lucas; cota é ajustável por env sem deploy de código.
+const PLAN_DEFAULTS: Record<string, { messages: number; tokenBudget: number; cacheTtlHours: number }> = {
+  trial: { messages: 200, tokenBudget: 2000, cacheTtlHours: 168 },
+  inicial: { messages: 500, tokenBudget: 3000, cacheTtlHours: 120 },
+  pro: { messages: 950, tokenBudget: 4000, cacheTtlHours: 72 },
+  ultra: { messages: 2250, tokenBudget: 6000, cacheTtlHours: 48 },
+  corporativo: { messages: 5000, tokenBudget: 10000, cacheTtlHours: 24 },
+  rei: { messages: 11000, tokenBudget: 16000, cacheTtlHours: 12 },
+};
+export function whatsappPlanLimits(plan?: string | null, env: NodeJS.ProcessEnv = process.env) {
+  const key = String(plan || '').toLowerCase().replace(/-anual$/, '');
+  const canonical = key === 'corp' || key === 'corporate' ? 'corporativo' : key === 'enterprise' ? 'rei' : key;
+  const base = PLAN_DEFAULTS[canonical] || PLAN_DEFAULTS.trial;
+  const up = (canonical || 'trial').toUpperCase();
+  const num = (name: string, fallback: number) => {
+    const v = Number(env[name]); return Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback;
+  };
+  return {
+    plan: PLAN_DEFAULTS[canonical] ? canonical : 'trial',
+    messages_limit: num(`WA_QUOTA_${up}_MESSAGES`, base.messages),
+    token_budget_per_pendencia: num(`WA_TOKEN_BUDGET_${up}`, base.tokenBudget),
+    cache_ttl_hours: num(`WA_CACHE_TTL_${up}_HOURS`, base.cacheTtlHours),
+  };
+}
+const monthKey = (d = new Date()) => d.toISOString().slice(0, 7);
+export async function getWhatsappUsage(empresaId: string, plan?: string | null, db?: WaDb, env: NodeJS.ProcessEnv = process.env) {
+  const limits = whatsappPlanLimits(plan, env);
+  const row = await dbOf(db).get('SELECT * FROM whatsapp_usage_monthly WHERE empresa_id=? AND month=?', [empresaId, monthKey()]);
+  const sent = Number(row?.messages_sent || 0);
+  return { ...limits, month: monthKey(), messages_sent: sent, messages_remaining: Math.max(0, limits.messages_limit - sent) };
+}
+async function recordMessageSent(empresaId: string, db?: WaDb) {
+  const d = dbOf(db); const month = monthKey();
+  const row = await d.get('SELECT * FROM whatsapp_usage_monthly WHERE empresa_id=? AND month=?', [empresaId, month]);
+  if (row) await d.run('UPDATE whatsapp_usage_monthly SET messages_sent=?, updated_at=? WHERE empresa_id=? AND month=?',
+    [Number(row.messages_sent || 0) + 1, now(), empresaId, month]);
+  else await d.run('INSERT INTO whatsapp_usage_monthly (empresa_id, month, messages_sent, updated_at) VALUES (?, ?, ?, ?)',
+    [empresaId, month, 1, now()]);
+}
+const cacheHash = (text: string) => crypto.createHash('sha256')
+  .update(norm(text).replace(/\s+/g, ' ').trim()).digest('hex');
+export async function getCachedResponse(empresaId: string, category: string, text: string, db?: WaDb) {
+  const row = await dbOf(db).get(
+    'SELECT * FROM whatsapp_response_cache WHERE empresa_id=? AND category=? AND text_hash=?',
+    [empresaId, category, cacheHash(text)]);
+  if (!row || String(row.expires_at) <= now()) return null;
+  return String(row.response);
+}
+export async function putCachedResponse(empresaId: string, category: string, text: string, response: string,
+  plan?: string | null, db?: WaDb, env: NodeJS.ProcessEnv = process.env) {
+  const d = dbOf(db); const hash = cacheHash(text);
+  const expires = new Date(Date.now() + whatsappPlanLimits(plan, env).cache_ttl_hours * 3600_000).toISOString();
+  const row = await d.get('SELECT * FROM whatsapp_response_cache WHERE empresa_id=? AND category=? AND text_hash=?', [empresaId, category, hash]);
+  if (row) await d.run('UPDATE whatsapp_response_cache SET response=?, expires_at=? WHERE empresa_id=? AND category=? AND text_hash=?',
+    [response, expires, empresaId, category, hash]);
+  else await d.run('INSERT INTO whatsapp_response_cache (empresa_id, category, text_hash, response, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [empresaId, category, hash, response, expires, now()]);
+}
+export async function recordTokenUsage(empresaId: string, pendenciaId: string | null, tokens: number, db?: WaDb) {
+  await dbOf(db).run('INSERT INTO whatsapp_token_usage (id, empresa_id, pendencia_id, tokens, created_at) VALUES (?, ?, ?, ?, ?)',
+    [uid(), empresaId, pendenciaId, Math.max(0, Math.floor(tokens)), now()]);
+}
+/** Degradação graciosa: >=80% resumir contexto/modelo barato; >=100% escalar
+ * para humano em vez de travar ou deixar o cliente sem resposta. */
+export async function tokenBudgetState(empresaId: string, pendenciaId: string, plan?: string | null, db?: WaDb, env: NodeJS.ProcessEnv = process.env) {
+  const rows = await dbOf(db).all('SELECT * FROM whatsapp_token_usage WHERE empresa_id=? AND pendencia_id=?', [empresaId, pendenciaId]);
+  const used = rows.reduce((sum: number, r: any) => sum + Number(r.tokens || 0), 0);
+  const budget = whatsappPlanLimits(plan, env).token_budget_per_pendencia;
+  return { used, budget, remaining: Math.max(0, budget - used),
+    action: used >= budget ? 'escalate' as const : used >= budget * 0.8 ? 'summarize' as const : 'ok' as const };
+}
+const publicPendencia = (r: any) => ({
+  id: r.id, customer_phone: r.customer_phone, category: r.category, status: r.status,
+  last_inbound_at: r.last_inbound_at, opt_out: Number(r.opt_out) === 1,
+  human_requested: Number(r.human_requested) === 1, created_at: r.created_at, updated_at: r.updated_at,
+});
+export async function listPendencias(empresaId: string,
+  opts: { status?: string; category?: string; limit?: number; offset?: number } = {}, db?: WaDb) {
+  let rows = await dbOf(db).all('SELECT * FROM whatsapp_pendencias WHERE empresa_id=?', [empresaId]);
+  if (opts.status) rows = rows.filter((r: any) => r.status === opts.status);
+  if (opts.category) rows = rows.filter((r: any) => r.category === opts.category);
+  rows.sort((a: any, b: any) => String(b.updated_at).localeCompare(String(a.updated_at)));
+  const limit = Math.min(100, Math.max(1, Math.floor(opts.limit || 50)));
+  const offset = Math.max(0, Math.floor(opts.offset || 0));
+  return { total: rows.length, limit, offset, pendencias: rows.slice(offset, offset + limit).map(publicPendencia) };
+}
+export async function getPendenciaDetail(empresaId: string, pendenciaId: string, db?: WaDb) {
+  const d = dbOf(db);
+  const pend = await d.get('SELECT * FROM whatsapp_pendencias WHERE empresa_id=? AND id=?', [empresaId, pendenciaId]);
+  if (!pend) return null;
+  const messages = (await d.all('SELECT * FROM whatsapp_messages WHERE empresa_id=? AND pendencia_id=?', [empresaId, pendenciaId]))
+    .sort((a: any, b: any) => String(a.created_at).localeCompare(String(b.created_at)))
+    .map((m: any) => ({ id: m.id, wa_message_id: m.wa_message_id, direction: m.direction, body: m.body, status: m.status, created_at: m.created_at }));
+  const auditRows = (await d.all('SELECT * FROM whatsapp_audit WHERE empresa_id=? AND pendencia_id=?', [empresaId, pendenciaId]))
+    .sort((a: any, b: any) => String(a.created_at).localeCompare(String(b.created_at)))
+    .map((a: any) => ({ event: a.event, details: JSON.parse(a.details_json || '{}'), created_at: a.created_at }));
+  return { pendencia: publicPendencia(pend), messages, audit: auditRows };
+}
+export async function getWhatsappMetrics(empresaId: string, plan?: string | null, db?: WaDb, env: NodeJS.ProcessEnv = process.env) {
+  const rows = await dbOf(db).all('SELECT * FROM whatsapp_pendencias WHERE empresa_id=?', [empresaId]);
+  const resolved = rows.filter((r: any) => r.status === 'resolvida');
+  const durations = resolved.map((r: any) => Date.parse(r.updated_at) - Date.parse(r.created_at)).filter((v: number) => v >= 0);
+  return {
+    total: rows.length,
+    abertas: rows.filter((r: any) => !['resolvida', 'encerrada'].includes(r.status)).length,
+    resolvidas: resolved.length,
+    escaladas: rows.filter((r: any) => r.status === 'escalada' || Number(r.human_requested) === 1).length,
+    tempo_medio_resolucao_ms: durations.length ? Math.round(durations.reduce((a: number, b: number) => a + b, 0) / durations.length) : null,
+    usage: await getWhatsappUsage(empresaId, plan, db, env),
+  };
 }
 
 export function whatsappConfig(env: NodeJS.ProcessEnv = process.env) {

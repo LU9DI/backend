@@ -101,6 +101,7 @@ const DEFAULT_RESPONSE_LIMIT = Math.max(300, Number(process.env.DOT_DEFAULT_RESP
 const RESPONSE_TOKEN_LIMITS: Record<string, number> = {
   rei: Math.max(300, Number(process.env.DOT_REI_RESPONSE_TOKENS || 1800)),
   corporativo: Math.max(300, Number(process.env.DOT_CORPORATIVO_RESPONSE_TOKENS || 1200)),
+  ultra: Math.max(300, Number(process.env.DOT_ULTRA_RESPONSE_TOKENS || 800)),
 };
 
 
@@ -118,7 +119,7 @@ function int(value: unknown): number {
 export function dotResponseTokenLimit(plan?: string | null): number {
   // Fail-closed (#141): plano nao identificado/fora de Rei|Corporativo = teto 0.
   const key = normalizePlan(plan);
-  if (key !== 'rei' && key !== 'corporativo') return 0;
+  if (key !== 'rei' && key !== 'corporativo' && key !== 'ultra') return 0;
   return RESPONSE_TOKEN_LIMITS[key] || 0;
 }
 

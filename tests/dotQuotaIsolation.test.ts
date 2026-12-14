@@ -42,7 +42,7 @@ quotaTest('Cota por feature: limites declarados apenas para planos com acesso ao
   assert.equal(getFeatureTokenLimit('corporate', 'dot'), getFeatureTokenLimit('corporativo', 'dot'));
   // Planos sem acesso ao Dot não recebem orçamento.
   assert.equal(getFeatureTokenLimit('trial', 'dot'), 0);
-  assert.equal(getFeatureTokenLimit('ultra', 'dot'), 0);
+  assert.equal(getFeatureTokenLimit('ultra', 'dot'), 100_000);
   assert.equal(getFeatureTokenLimit('pro', 'dot'), 0);
   // Feature desconhecida não recebe orçamento.
   assert.equal(getFeatureTokenLimit('rei', 'feature_inexistente'), 0);

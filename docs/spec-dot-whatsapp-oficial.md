@@ -192,3 +192,23 @@ PIN administrativo do Dot ganhou backend (hash scrypt, sessão 30 min).
    verify token igual ao env, assinar campo `messages`.
 5. Templates por categoria aprovados para fora da janela de 24h.
 6. Definir quem paga a Meta por conversa (cliente ou Filtra).
+
+## Cotas por plano (fase 0, 14/12/2026)
+
+Todos os planos têm todos os níveis 0-4; usuário decide o nível por
+categoria. Plano diferencia mensagens/mês, cache e tokens por pendência.
+
+| Plano | Preço | Mensagens/mês (default) |
+|---|---|---|
+| trial | — | 200 |
+| inicial | R$ 69,90 | 500 |
+| pro | R$ 109,90 | 1.500 |
+| ultra | R$ 199,90 | 4.000 |
+| corporativo | R$ 499,90 | 10.000 |
+| rei | R$ 999,90 | 25.000 |
+
+Base Meta Brasil (out/2026): service/utility R$ 0,035 por mensagem
+entregue, primeiras 1.000 service/mês por número grátis; marketing
+R$ 0,3217 fora do escopo. Quem paga a Meta ainda é decisão do Lucas.
+Cotas ajustáveis por env (`WA_QUOTA_<PLANO>_MESSAGES`,
+`WA_TOKEN_BUDGET_<PLANO>`, `WA_CACHE_TTL_<PLANO>_HOURS`) sem código.

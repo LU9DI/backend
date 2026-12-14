@@ -43,13 +43,17 @@ export type DotGateResult = {
 
 // Aliases ('corp', 'corporate') são normalizados para 'corporativo' antes da
 // checagem (`normalizePlanAlias`), mantendo a matriz canônica Rei + Corporativo.
-const DOT_ALLOWED_PLANS = ['rei', 'corporativo'];
+const DOT_ALLOWED_PLANS = ['ultra', 'rei', 'corporativo'];
+/** WhatsApp/pendências: todos os planos; nível é decisão do usuário. */
+export function dotPlanAllowed(plan: string, allPlans = false): boolean {
+  return allPlans ? Boolean(plan) : DOT_ALLOWED_PLANS.includes(plan);
+}
 
 export function dotDemoEnabled(): boolean {
   return process.env.DOT_DEMO_MODE === '1' && process.env.NODE_ENV !== 'production';
 }
 
-export async function resolveDotGate(req: Request): Promise<DotGateResult> {
+export async function resolveDotGate(req: Request, opts: { allPlans?: boolean } = {}): Promise<DotGateResult> {
   const token = extrairToken(req);
 
   if (!token) {
@@ -101,7 +105,7 @@ export async function resolveDotGate(req: Request): Promise<DotGateResult> {
     }
 
     const plan = normalizePlanAlias(empresa.plan);
-    if (!DOT_ALLOWED_PLANS.includes(plan)) {
+    if (!dotPlanAllowed(plan, opts.allPlans)) {
       return {
         allowed: false,
         demo: false,
@@ -110,12 +114,12 @@ export async function resolveDotGate(req: Request): Promise<DotGateResult> {
         userId,
         isOwner: false,
         canManagePermissions: false,
-        reason: 'O Filtra Dot está em acesso antecipado para os planos Rei e Corporativo.',
+        reason: 'O Filtra Dot está disponível nos planos Ultra, Corporativo e Enterprise.',
       };
     }
 
     try {
-      await ensureDotInternalPermissionBaseline(empresa.id);
+      if (!opts.allPlans) await ensureDotInternalPermissionBaseline(empresa.id);
     } catch (error: any) {
       console.error('[dot] falha ao inicializar as permissões internas:', error?.message || error);
       return {
