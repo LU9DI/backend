@@ -10,8 +10,9 @@ import { notificarCriticaPrivada, notificarAlertaCrise } from '../lib/notificati
 import { normalizeLocale } from '../lib/locale.js';
 import { invalidateCompanyReviewsCache } from './companyReviewsCache.js';
 import { requireReviewSchema } from '../lib/migrations.js';
+import { abrirPendenciaAvaliacao } from './whatsappOfficial.js';
 export type ReviewInput={name?:string;comment?:string;rating:number;empresa_id?:string;empresa_ref?:string;website?:string;is_test?:boolean;company_self?:boolean;ip?:string;client_whatsapp?:string;locale?:string;unidade_id?:string};
-export type ReviewResult={success:true;id:number|undefined;ai:boolean;is_test?:boolean;sentiment?:string;ai_skipped_quota?:boolean;locale?:string;whatsapp_empresa_url?:string|null;whatsapp_mensagem?:string|null};
+export type ReviewResult={success:true;id:number|undefined;ai:boolean;is_test?:boolean;sentiment?:string;ai_skipped_quota?:boolean;locale?:string;whatsapp_empresa_url?:string|null;whatsapp_mensagem?:string|null;destino:'whatsapp'|'google';pendencia_id?:string|null};
 export class ReviewNotFoundError extends Error{status=404;constructor(message='Empresa não encontrada.'){super(message);this.name='ReviewNotFoundError';}}
 export class ReviewQuotaError extends Error{status=429;constructor(message:string){super(message);this.name='ReviewQuotaError';}}
 export class ReviewValidationError extends Error{status=400;constructor(message:string){super(message);this.name='ReviewValidationError';}}
@@ -34,6 +35,8 @@ export async function criarReview(input:ReviewInput,db:Database=getDb()):Promise
   const unidadeId=input.unidade_id?String(input.unidade_id).trim().slice(0,100):null;
   let clientWpp:string|null=null;
   clientWpp=input.client_whatsapp?normalizarWhatsapp(input.client_whatsapp):null;
+  // Filtro do Filtra: 0-3 resolve no WhatsApp (sem convite Google); 4-5 vai ao Google.
+  if(rating<=3&&!isTest&&!companySelf&&!clientWpp)throw new ReviewValidationError('Informe seu WhatsApp com DDD para a empresa resolver com você.');
   let empresaId:string|null=null;let nomeEmpresa:string|undefined;let plan='trial';let slugOrId:string|undefined;let empresaWpp:string|null=null;
   if(empresaRef){
     const emp=await findEmpresa(empresaRef);if(!emp)throw new ReviewNotFoundError();
@@ -73,6 +76,7 @@ export async function criarReview(input:ReviewInput,db:Database=getDb()):Promise
     emailDaEmpresa(db,empresaId).then(async(email)=>{if(!email)return;await notificarCriticaPrivada({email,nomeEmpresa:nomeEmpresa||'Empresa',nomeCliente:name||undefined,rating,comment,aiReply,clientWhatsapp:clientWpp,slug:slugOrId,empresaId});try{const ha24h=new Date(Date.now()-24*60*60*1000).toISOString();const row=await db.get(`SELECT COUNT(*) as n FROM reviews WHERE empresa_id=? AND rating<=2 AND COALESCE(is_test,0)=0 AND createdAt>=?`,[empresaId,ha24h]);const n=Number(row?.n||0);if(n>=3)await notificarAlertaCrise({email,nomeEmpresa:nomeEmpresa||'Empresa',quantidade:n,slug:slugOrId,empresaId});}catch{}}).catch((e)=>console.warn('e-mail crítica:',e?.message||e));
   }
   let whatsapp_empresa_url:string|null=null;let whatsapp_mensagem:string|null=null;if(!isTest&&rating<=3&&empresaWpp){whatsapp_mensagem=mensagemClienteParaEmpresa({nomeEmpresa,nomeCliente:name||undefined,rating,comment:comment||undefined});whatsapp_empresa_url=linkWhatsapp(empresaWpp,whatsapp_mensagem);}
-  return{success:true,id:result?.lastID,ai:Boolean(aiReply),is_test:isTest,sentiment:sentiment.label,ai_skipped_quota:aiSkippedQuota,locale,whatsapp_empresa_url,whatsapp_mensagem};
+  let pendencia_id:string|null=null;if(!isTest&&empresaId&&rating<=3&&clientWpp){try{pendencia_id=(await abrirPendenciaAvaliacao({empresaId,customerPhone:clientWpp,rating,comment,reviewId:result?.lastID},db as any)).pendenciaId;}catch(e:any){console.warn('pendência avaliação:',e?.message||e);}}
+  return{success:true,id:result?.lastID,destino:rating<=3?'whatsapp':'google',pendencia_id,ai:Boolean(aiReply),is_test:isTest,sentiment:sentiment.label,ai_skipped_quota:aiSkippedQuota,locale,whatsapp_empresa_url,whatsapp_mensagem};
 }
 export async function listarReviews(ref:string,db:Database=getDb()){const emp=await findEmpresa(ref);if(!emp)throw new ReviewNotFoundError();await requireReviewSchema(db);return await db.all(`SELECT * FROM reviews WHERE empresa_id=? ORDER BY id DESC LIMIT 100`,[emp.id]);}
