@@ -1,8 +1,9 @@
 /**
  * M1 — gate único de plano/assinatura para todas as rotas de empresa do Dot.
  *
- * A matriz real: Rei, Corporativo e os aliases `corp`/`corporate` têm Dot;
- * trial de 7 dias, Ultra, Pro e Inicial NÃO têm. O gate vale para /api/dot/agent/* inteiro
+ * A matriz real: Ultra, Corporativo, Enterprise (rei) e aliases
+ * `corp`/`corporate`/`enterprise` têm Dot no painel;
+ * trial de 7 dias, Pro e Inicial NÃO têm. O gate vale para /api/dot/agent/* inteiro
  * (workspace, permissions, tools, goals e missions), não só para uma rota.
  */
 import assert from 'node:assert/strict';
@@ -35,6 +36,7 @@ const empresas = {
   ultra: crypto.randomUUID(),
   pro: crypto.randomUUID(),
   inicial: crypto.randomUUID(),
+  enterprise: crypto.randomUUID(),
   inativo: crypto.randomUUID(),
 };
 
@@ -115,6 +117,7 @@ before(async () => {
   await seedEmpresa(empresas.ultra, 'ultra', 'ativo', future);
   await seedEmpresa(empresas.pro, 'pro', 'ativo', future);
   await seedEmpresa(empresas.inicial, 'inicial', 'ativo', future);
+  await seedEmpresa(empresas.enterprise, 'enterprise', 'ativo', future);
   await seedEmpresa(empresas.inativo, 'rei', 'bloqueado', future);
 });
 
@@ -128,8 +131,8 @@ after(async () => {
 });
 
 describe('M1: gate de plano do Dot em /api/dot/agent/*', () => {
-  it('libera workspace, permissions, tools e missions para rei/corporativo/corp/corporate', async () => {
-    for (const key of ['rei', 'corporativo', 'corp', 'corporate'] as const) {
+  it('libera workspace, permissions, tools e missions para ultra/corporativo/enterprise e aliases', async () => {
+    for (const key of ['ultra', 'rei', 'enterprise', 'corporativo', 'corp', 'corporate'] as const) {
       const token = tokenFor(empresas[key]);
       const workspace = await get('/api/dot/agent/workspace', token);
       assert.equal(workspace.status, 200, `${key}: ${JSON.stringify(workspace.data)}`);
@@ -153,15 +156,15 @@ describe('M1: gate de plano do Dot em /api/dot/agent/*', () => {
       const res = await get(route, token);
       assert.equal(res.status, 403, `${route} deveria negar o trial`);
       assert.equal(res.data.ok, false);
-      assert.match(String(res.data.error), /acesso antecipado|Rei e Corporativo/i);
+      assert.match(String(res.data.error), /Ultra, Corporativo e Enterprise/i);
     }
   });
 
   it('nega planos fora da matriz e empresa bloqueada', async () => {
-    for (const key of ['ultra', 'pro', 'inicial'] as const) {
+    for (const key of ['pro', 'inicial'] as const) {
       const res = await get('/api/dot/agent/workspace', tokenFor(empresas[key]));
       assert.equal(res.status, 403, `${key} não deveria ter Dot`);
-      assert.match(String(res.data.error), /acesso antecipado|Rei e Corporativo/i);
+      assert.match(String(res.data.error), /Ultra, Corporativo e Enterprise/i);
     }
     const bloqueada = await get('/api/dot/agent/workspace', tokenFor(empresas.inativo));
     assert.equal(bloqueada.status, 403);

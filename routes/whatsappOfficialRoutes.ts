@@ -10,9 +10,11 @@ import { requireDotAdminSession } from '../services/dotAdminSecurity.js';
 import {
   WA_CATEGORIES, isWaCategory, ensureWhatsappSchema, getConnection, publicConnection,
   saveConnection, disconnect, setPausedAll, listPermissions, setPermission,
-  exchangeCode, sendWhatsapp, parseWebhook, processInbound, verifyMetaSignature,
+  exchangeCode, sendWhatsapp, parseWebhook, verifyMetaSignature,
   whatsappConfig, listPendencias, getPendenciaDetail, getWhatsappMetrics, getWhatsappUsage,
 } from '../services/whatsappOfficial.js';
+import { processInboundWithDot, listDrafts, decideDraft, listActions, ensureDotEngineSchema } from '../services/whatsappDotEngine.js';
+import { getDb } from '../lib/db.js';
 
 async function access(req: Request) {
   const gate = await resolveDotGate(req, { allPlans: true });
@@ -160,6 +162,29 @@ export function mountWhatsappOfficialRoutes(app: Express) {
     res.json({ ok: true, ...detail });
   });
 
+  /* ---------------- Rascunhos nível 1 e ações nível 3+ ---------------- */
+  app.get('/api/dot/whatsapp/drafts', async (req, res) => {
+    const a = await access(req);
+    if (!a.ok) return res.status(403).json({ ok: false, error: a.reason });
+    await ensureDotEngineSchema(getDb() as any);
+    res.json({ ok: true, drafts: await listDrafts(a.empresaId, getDb() as any) });
+  });
+  app.post('/api/dot/whatsapp/drafts/:id/:decision', async (req, res) => {
+    const a = await access(req);
+    if (!a.ok) return res.status(403).json({ ok: false, error: a.reason });
+    const decision = String(req.params.decision || '');
+    if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ ok: false, error: 'Decisão inválida.' });
+    const result = await decideDraft(a.empresaId, String(req.params.id || ''),
+      decision === 'approve', a.userId || 'responsavel', { db: getDb() as any, plan: a.plan });
+    res.status(result.ok ? 200 : 403).json(result);
+  });
+  app.get('/api/dot/whatsapp/actions', async (req, res) => {
+    const a = await access(req);
+    if (!a.ok) return res.status(403).json({ ok: false, error: a.reason });
+    await ensureDotEngineSchema(getDb() as any);
+    res.json({ ok: true, actions: await listActions(a.empresaId, getDb() as any) });
+  });
+
   /* ---------------- Webhook oficial ---------------- */
   app.get('/api/webhook/whatsapp', (req, res) => {
     const mode = req.query['hub.mode'];
@@ -179,7 +204,14 @@ export function mountWhatsappOfficialRoutes(app: Express) {
     try { payload = JSON.parse(raw.toString('utf8')); } catch { return res.status(400).json({ ok: false }); }
     await ensureWhatsappSchema();
     const results = [];
-    for (const msg of parseWebhook(payload)) results.push(await processInbound(msg));
+    for (const msg of parseWebhook(payload)) {
+      // Motor do Dot por nível; plano da empresa define cotas/orçamento.
+      const conn = await (getDb() as any).get(
+        'SELECT empresa_id FROM whatsapp_connections WHERE phone_number_id = ?', [msg.phoneNumberId]).catch(() => null);
+      const empresa = conn ? await (getDb() as any).get(
+        'SELECT plan FROM empresas WHERE id = ?', [conn.empresa_id]).catch(() => null) : null;
+      results.push(await processInboundWithDot(msg, { db: getDb() as any, plan: empresa?.plan || null }));
+    }
     res.json({ ok: true, processed: results.length });
   });
 }
