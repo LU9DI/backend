@@ -198,17 +198,20 @@ PIN administrativo do Dot ganhou backend (hash scrypt, sessão 30 min).
 Todos os planos têm todos os níveis 0-4; usuário decide o nível por
 categoria. Plano diferencia mensagens/mês, cache e tokens por pendência.
 
-| Plano | Preço | Mensagens/mês (default) |
-|---|---|---|
-| trial | — | 200 |
-| inicial | R$ 69,90 | 500 |
-| pro | R$ 109,90 | 1.500 |
-| ultra | R$ 199,90 | 4.000 |
-| corporativo | R$ 499,90 | 10.000 |
-| rei | R$ 999,90 | 25.000 |
+| Plano | Preço | Mensagens/mês | Proativas/mês | Custo marketing máx. |
+|---|---|---|---|---|
+| trial | — | 200 | 10 | R$ 3,22 |
+| inicial | R$ 69,90 | 500 | 25 | R$ 8,04 |
+| pro | R$ 109,90 | 950 | 50 | R$ 16,09 |
+| ultra | R$ 199,90 | 2.250 | 100 | R$ 32,17 |
+| corporativo | R$ 499,90 | 5.000 | 200 | R$ 64,34 |
+| enterprise (rei) | R$ 999,90 | 11.000 | 450 | R$ 144,77 |
 
 Base Meta Brasil (out/2026): service/utility R$ 0,035 por mensagem
 entregue, primeiras 1.000 service/mês por número grátis; marketing
-R$ 0,3217 fora do escopo. Quem paga a Meta ainda é decisão do Lucas.
-Cotas ajustáveis por env (`WA_QUOTA_<PLANO>_MESSAGES`,
+R$ 0,3217. Proativa = template fora da janela de 24h, com teto mensal
+separado: estourou, bloqueia só a proativa (`proactive_quota_exceeded`,
+audita e escala p/ humano), resposta na janela continua. Quem paga a
+Meta ainda é decisão do Lucas. Cotas ajustáveis por env
+(`WA_QUOTA_<PLANO>_MESSAGES`, `WA_QUOTA_<PLANO>_PROACTIVE`,
 `WA_TOKEN_BUDGET_<PLANO>`, `WA_CACHE_TTL_<PLANO>_HOURS`) sem código.

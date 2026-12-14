@@ -145,4 +145,39 @@ describe('pendências fase 0 + cotas', () => {
     assert.equal(await getCachedResponse('emp1', 'atraso', 'meu pedido atrasou', db),
       'Estamos verificando seu pedido.');
   });
+
+  it('teto proativo separado: template conta nos dois, bloqueio não afeta janela', async () => {
+    await setPermission('emp1', 'atraso', { level: 2 }, 'user1', db);
+    const env = { ...ENV, WA_QUOTA_TRIAL_PROACTIVE: '1' } as NodeJS.ProcessEnv;
+    let r: any = await sendWhatsapp({ empresaId: 'emp1', to: '5511888887777', category: 'atraso',
+      templateName: 'atualizacao_pedido', plan: 'trial' }, db, okFetch, env);
+    assert.equal(r.ok, true); assert.equal(r.mode, 'template');
+    let usage = await getWhatsappUsage('emp1', 'trial', db, env);
+    assert.equal(usage.messages_sent, 1); assert.equal(usage.proactive_sent, 1);
+    assert.equal(usage.proactive_limit, 1); assert.equal(usage.proactive_remaining, 0);
+    r = await sendWhatsapp({ empresaId: 'emp1', to: '5511888887777', category: 'atraso',
+      templateName: 'atualizacao_pedido', plan: 'trial' }, db, okFetch, env);
+    assert.equal(r.ok, false); assert.equal(r.reason, 'proactive_quota_exceeded');
+    assert.equal(r.escalated, true);
+    assert.equal((await db.all(
+      "SELECT * FROM whatsapp_audit WHERE event='whatsapp.proactive_quota_exceeded'")).length, 1);
+    // Resposta dentro da janela de 24h continua normal.
+    r = await sendWhatsapp({ empresaId: 'emp1', to: '5511888887777', category: 'atraso',
+      text: 'Estamos verificando.', plan: 'trial' }, db, okFetch, env);
+    assert.equal(r.ok, true); assert.equal(r.mode, 'text');
+    usage = await getWhatsappUsage('emp1', 'trial', db, env);
+    assert.equal(usage.messages_sent, 2); assert.equal(usage.proactive_sent, 1);
+    const metrics = await getWhatsappMetrics('emp1', 'trial', db, env);
+    assert.equal(metrics.usage.proactive_sent, 1);
+  });
+
+  it('defaults proativos por plano e env', () => {
+    const expected: Record<string, number> = { trial: 10, inicial: 25, pro: 50,
+      ultra: 100, corporativo: 200, rei: 450, enterprise: 450 };
+    for (const [plan, limit] of Object.entries(expected)) {
+      assert.equal(whatsappPlanLimits(plan, ENV).proactive_limit, limit, plan);
+    }
+    assert.equal(whatsappPlanLimits('pro', { ...ENV, WA_QUOTA_PRO_PROACTIVE: '9' } as any).proactive_limit, 9);
+    assert.equal(whatsappPlanLimits('enterprise', { ...ENV, WA_QUOTA_ENTERPRISE_PROACTIVE: '9' } as any).proactive_limit, 9);
+  });
 });

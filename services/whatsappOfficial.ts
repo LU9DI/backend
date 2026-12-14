@@ -70,7 +70,11 @@ export async function ensureWhatsappSchema(db?: WaDb) {
     event TEXT NOT NULL, details_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL)`);
   await d.exec(`CREATE TABLE IF NOT EXISTS whatsapp_usage_monthly (
     empresa_id TEXT NOT NULL, month TEXT NOT NULL, messages_sent INTEGER NOT NULL DEFAULT 0,
+    proactive_sent INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL, PRIMARY KEY (empresa_id, month))`);
+  // Migração de bases existentes (Postgres/SQLite).
+  try { await d.exec('ALTER TABLE whatsapp_usage_monthly ADD COLUMN IF NOT EXISTS proactive_sent INTEGER NOT NULL DEFAULT 0'); }
+  catch { try { await d.exec('ALTER TABLE whatsapp_usage_monthly ADD COLUMN proactive_sent INTEGER NOT NULL DEFAULT 0'); } catch { /* já existe */ } }
   await d.exec(`CREATE TABLE IF NOT EXISTS whatsapp_response_cache (
     empresa_id TEXT NOT NULL, category TEXT NOT NULL, text_hash TEXT NOT NULL,
     response TEXT NOT NULL, expires_at TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -296,6 +300,16 @@ export async function sendWhatsapp(input: {
     return { ok: false, reason: decision.reason, level: perm.level };
   }
   const usage = await getWhatsappUsage(input.empresaId, input.plan, d, env);
+  // Proativa = template (fora da janela de 24h): pode cair em marketing
+  // (R$0,3217) vs service na janela (R$0,035). Teto separado; estourou,
+  // bloqueia SÓ a proativa — resposta na janela segue normal.
+  const proactive = decision.mode === 'template';
+  if (proactive && usage.proactive_sent >= usage.proactive_limit) {
+    // Escala sem human_requested: resposta na janela precisa seguir livre.
+    if (pend) await d.run(`UPDATE whatsapp_pendencias SET status='escalada', updated_at=? WHERE id=?`, [now(), pend.id]);
+    await audit(input.empresaId, 'whatsapp.proactive_quota_exceeded', { category: input.category, plan: usage.plan, limit: usage.proactive_limit }, pend?.id || null, d);
+    return { ok: false, reason: 'proactive_quota_exceeded', escalated: Boolean(pend), usage };
+  }
   if (usage.messages_sent >= usage.messages_limit) {
     if (pend) await d.run(`UPDATE whatsapp_pendencias SET status='escalada', human_requested=1, updated_at=? WHERE id=?`, [now(), pend.id]);
     await audit(input.empresaId, 'whatsapp.quota_exceeded', { category: input.category, plan: usage.plan, limit: usage.messages_limit }, pend?.id || null, d);
@@ -319,7 +333,7 @@ export async function sendWhatsapp(input: {
   await d.run(`INSERT INTO whatsapp_messages (id, empresa_id, pendencia_id, wa_message_id, direction, body, status, created_at)
     VALUES (?, ?, ?, ?, 'outbound', ?, 'sent', ?)`,
     [uid(), input.empresaId, pend?.id || null, waId, input.text || `template:${input.templateName}`, now()]);
-  await recordMessageSent(input.empresaId, d);
+  await recordMessageSent(input.empresaId, proactive, d);
   // Limitador de tokens da pendência sem atrapalhar a resolução: o envio
   // nunca é bloqueado por tokens; >=80% sinaliza resumir, >=100% escala
   // para humano (auditoria + status), mantendo o cliente respondido.
@@ -357,15 +371,18 @@ export async function sendWhatsapp(input: {
 // Calibrado 14/12/2026: planos inicial R$69,90, pro R$109,90, ultra
 // R$199,90, corporativo R$499,90, rei R$999,90. Meta Brasil (out/2026):
 // service/utility R$0,035/msg entregue, 1.000 service/mês grátis por
-// número; marketing R$0,3217 fora do escopo. Quem paga a Meta ainda é
-// decisão do Lucas; cota é ajustável por env sem deploy de código.
-const PLAN_DEFAULTS: Record<string, { messages: number; tokenBudget: number; cacheTtlHours: number }> = {
-  trial: { messages: 200, tokenBudget: 2000, cacheTtlHours: 168 },
-  inicial: { messages: 500, tokenBudget: 3000, cacheTtlHours: 120 },
-  pro: { messages: 950, tokenBudget: 4000, cacheTtlHours: 72 },
-  ultra: { messages: 2250, tokenBudget: 6000, cacheTtlHours: 48 },
-  corporativo: { messages: 5000, tokenBudget: 10000, cacheTtlHours: 24 },
-  rei: { messages: 11000, tokenBudget: 16000, cacheTtlHours: 12 },
+// número; marketing R$0,3217. Quem paga a Meta ainda é decisão do Lucas;
+// cota é ajustável por env sem deploy de código. Teto proativo separado
+// (WA_QUOTA_<PLANO>_PROACTIVE): custo marketing máx./mês trial R$3,22,
+// inicial R$8,04, pro R$16,09, ultra R$32,17, corporativo R$64,34,
+// enterprise/rei R$144,77.
+const PLAN_DEFAULTS: Record<string, { messages: number; proactive: number; tokenBudget: number; cacheTtlHours: number }> = {
+  trial: { messages: 200, proactive: 10, tokenBudget: 2000, cacheTtlHours: 168 },
+  inicial: { messages: 500, proactive: 25, tokenBudget: 3000, cacheTtlHours: 120 },
+  pro: { messages: 950, proactive: 50, tokenBudget: 4000, cacheTtlHours: 72 },
+  ultra: { messages: 2250, proactive: 100, tokenBudget: 6000, cacheTtlHours: 48 },
+  corporativo: { messages: 5000, proactive: 200, tokenBudget: 10000, cacheTtlHours: 24 },
+  rei: { messages: 11000, proactive: 450, tokenBudget: 16000, cacheTtlHours: 12 },
 };
 export function whatsappPlanLimits(plan?: string | null, env: NodeJS.ProcessEnv = process.env) {
   const key = String(plan || '').toLowerCase().replace(/-anual$/, '');
@@ -378,6 +395,8 @@ export function whatsappPlanLimits(plan?: string | null, env: NodeJS.ProcessEnv 
   return {
     plan: PLAN_DEFAULTS[canonical] ? canonical : 'trial',
     messages_limit: num(`WA_QUOTA_${up}_MESSAGES`, base.messages),
+    proactive_limit: num(`WA_QUOTA_${up}_PROACTIVE`,
+      key === 'enterprise' ? num('WA_QUOTA_ENTERPRISE_PROACTIVE', base.proactive) : base.proactive),
     token_budget_per_pendencia: num(`WA_TOKEN_BUDGET_${up}`, base.tokenBudget),
     cache_ttl_hours: num(`WA_CACHE_TTL_${up}_HOURS`, base.cacheTtlHours),
   };
@@ -387,15 +406,19 @@ export async function getWhatsappUsage(empresaId: string, plan?: string | null, 
   const limits = whatsappPlanLimits(plan, env);
   const row = await dbOf(db).get('SELECT * FROM whatsapp_usage_monthly WHERE empresa_id=? AND month=?', [empresaId, monthKey()]);
   const sent = Number(row?.messages_sent || 0);
-  return { ...limits, month: monthKey(), messages_sent: sent, messages_remaining: Math.max(0, limits.messages_limit - sent) };
+  const proactiveSent = Number(row?.proactive_sent || 0);
+  return { ...limits, month: monthKey(), messages_sent: sent,
+    messages_remaining: Math.max(0, limits.messages_limit - sent),
+    proactive_sent: proactiveSent,
+    proactive_remaining: Math.max(0, limits.proactive_limit - proactiveSent) };
 }
-async function recordMessageSent(empresaId: string, db?: WaDb) {
+async function recordMessageSent(empresaId: string, proactive: boolean, db?: WaDb) {
   const d = dbOf(db); const month = monthKey();
   const row = await d.get('SELECT * FROM whatsapp_usage_monthly WHERE empresa_id=? AND month=?', [empresaId, month]);
-  if (row) await d.run('UPDATE whatsapp_usage_monthly SET messages_sent=?, updated_at=? WHERE empresa_id=? AND month=?',
-    [Number(row.messages_sent || 0) + 1, now(), empresaId, month]);
-  else await d.run('INSERT INTO whatsapp_usage_monthly (empresa_id, month, messages_sent, updated_at) VALUES (?, ?, ?, ?)',
-    [empresaId, month, 1, now()]);
+  if (row) await d.run('UPDATE whatsapp_usage_monthly SET messages_sent=?, proactive_sent=?, updated_at=? WHERE empresa_id=? AND month=?',
+    [Number(row.messages_sent || 0) + 1, Number(row.proactive_sent || 0) + (proactive ? 1 : 0), now(), empresaId, month]);
+  else await d.run('INSERT INTO whatsapp_usage_monthly (empresa_id, month, messages_sent, proactive_sent, updated_at) VALUES (?, ?, ?, ?, ?)',
+    [empresaId, month, 1, proactive ? 1 : 0, now()]);
 }
 const cacheHash = (text: string) => crypto.createHash('sha256')
   .update(norm(text).replace(/\s+/g, ' ').trim()).digest('hex');
