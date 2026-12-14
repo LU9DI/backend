@@ -16,6 +16,7 @@ export function normalizePlanAlias(plan: string | null | undefined): string {
   let p = String(plan || '').toLowerCase().trim();
   if (p.endsWith('-anual')) p = p.slice(0, -'-anual'.length);
   if (p === 'corp' || p === 'corporate') return 'corporativo';
+  if (p === 'enterprise') return 'rei';
   return p;
 }
 
@@ -97,7 +98,8 @@ export function planLabel(plan: string): string {
     pro: 'Pro',
     ultra: 'Ultra',
     corporativo: 'Corporativo',
-    rei: 'Rei',
+    rei: 'Enterprise',
+    enterprise: 'Enterprise',
   };
   return map[String(plan || '').toLowerCase()] || String(plan || '—');
 }

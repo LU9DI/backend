@@ -119,7 +119,7 @@ export function mountDotAdminRoutes(app: Express) {
   // Estado administrativo para a interface: propriedade, PIN e sessão ativa.
   app.get('/api/dot/admin/state', async (req: Request, res: Response) => {
     try {
-      const gate = await resolveDotGate(req);
+      const gate = await resolveDotGate(req, { allPlans: true });
       if (!gate.allowed) return denyGate(res, gate);
       if (gate.demo) {
         return res.status(403).json({ ok: false, error: 'Disponível apenas para contas autenticadas.', code: 'DOT_ADMIN_DEMO' });
@@ -145,7 +145,7 @@ export function mountDotAdminRoutes(app: Express) {
   // Primeiro cadastro do PIN — exclusivo do proprietário.
   app.post('/api/dot/admin/pin', pinSetupLimiter, async (req: Request, res: Response) => {
     try {
-      const gate = await resolveDotGate(req);
+      const gate = await resolveDotGate(req, { allPlans: true });
       if (!gate.allowed) return denyGate(res, gate);
       ensureOwner(gate);
       ensureHeader(req);
@@ -166,7 +166,7 @@ export function mountDotAdminRoutes(app: Express) {
   // Redefinição autenticada (senha atual) — invalida as sessões anteriores.
   app.post('/api/dot/admin/pin/reset', pinSetupLimiter, async (req: Request, res: Response) => {
     try {
-      const gate = await resolveDotGate(req);
+      const gate = await resolveDotGate(req, { allPlans: true });
       if (!gate.allowed) return denyGate(res, gate);
       ensureOwner(gate);
       ensureHeader(req);
@@ -188,7 +188,7 @@ export function mountDotAdminRoutes(app: Express) {
   // Desbloqueio: verifica o PIN e emite a sessão administrativa (cookie selado).
   app.post('/api/dot/admin/session', unlockLimiter, async (req: Request, res: Response) => {
     try {
-      const gate = await resolveDotGate(req);
+      const gate = await resolveDotGate(req, { allPlans: true });
       if (!gate.allowed) return denyGate(res, gate);
       ensureOwner(gate);
       ensureHeader(req);
@@ -211,7 +211,7 @@ export function mountDotAdminRoutes(app: Express) {
   // negado antes de qualquer efeito (ver docs/DOT_PRODUCAO.md §7).
   app.delete('/api/dot/admin/session', async (req: Request, res: Response) => {
     try {
-      const gate = await resolveDotGate(req);
+      const gate = await resolveDotGate(req, { allPlans: true });
       if (!gate.allowed) return denyGate(res, gate);
       ensureHeader(req);
       const token = readDotAdminCookie(req);
@@ -241,7 +241,7 @@ export function mountDotAdminRoutes(app: Express) {
   // conteúdo de avaliação — só identificador, estado e contagem de tokens.
   app.get('/api/dot/admin/budget', async (req: Request, res: Response) => {
     try {
-      const gate = await resolveDotGate(req);
+      const gate = await resolveDotGate(req, { allPlans: true });
       if (!gate.allowed) return denyGate(res, gate);
       ensureOwner(gate);
       const empresaId = gate.empresaId as string;
@@ -271,7 +271,7 @@ export function mountDotAdminRoutes(app: Express) {
   // é parte interessada no próprio orçamento e não pode declarar o consumo.
   // A consulta continua disponível em GET /api/dot/admin/budget.
   app.post('/api/dot/admin/budget/reconcile', async (req: Request, res: Response) => {
-    const gate = await resolveDotGate(req);
+    const gate = await resolveDotGate(req, { allPlans: true });
     if (!gate.allowed) return denyGate(res, gate);
     ensureOwner(gate);
     return res.status(403).json({

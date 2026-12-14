@@ -98,10 +98,10 @@ const MAX_HISTORY = 12;
 // vinculada ao consumo real em `ai_usage`). Aqui ficam apenas os adaptadores
 // que mantêm o contrato das respostas HTTP.
 
-function dotPlanKey(plan?: string | null): 'rei' | 'corporativo' | null {
+function dotPlanKey(plan?: string | null): 'rei' | 'corporativo' | 'ultra' | null {
   // Sem plano oficial identificado não há chave de cota nem fallback para Rei.
   const normalized = normalizePlan(plan);
-  return normalized === 'rei' || normalized === 'corporativo' ? normalized : null;
+  return normalized === 'rei' || normalized === 'corporativo' || normalized === 'ultra' ? normalized : null;
 }
 
 /**
@@ -766,6 +766,20 @@ export function mountDotRoutes(app: Express) {
       return res.status(503).json({ error: 'Não foi possível explicar a evidência desta resposta agora.' });
     }
 
+    // Cache antes da reserva: explicação repetida com o mesmo contexto não
+    // consome tokens nem trava quando o orçamento acabou.
+    const explainFingerprint = 'explain:' + (await import('node:crypto')).createHash('sha256')
+      .update(prompt).digest('hex');
+    if (companyId) {
+      const cachedExplain = await getDotResponseCache(companyId, 'explain:' + responseText, explainFingerprint)
+        .catch(() => null);
+      if (cachedExplain) {
+        incCounter('dot_explain_cache_hit');
+        return res.json({ ok: true, explanation: cachedExplain.answer, demo: access.demo,
+          provider: 'cache', tokens_used: 0, tokens_saved_estimate: cachedExplain.tokens_used });
+      }
+    }
+
     // Admissão financeira cobre prompt completo (system + contexto + resposta)
     // e o teto de saída, antes de qualquer envio ao provedor.
     const inputTokensEstimate = Math.ceil((EXPLAIN_SYSTEM_PROMPT.length + prompt.length) / 3) + 64;
@@ -879,6 +893,12 @@ export function mountDotRoutes(app: Express) {
             provider: result.provider,
           });
         }
+      }
+      if (companyId) {
+        await putDotResponseCache(companyId, 'explain:' + responseText, explainFingerprint,
+          redactSensitive(result.text),
+          { tokens_used: result.tokens, provider: result.provider, model: result.model || '' })
+          .catch(() => undefined);
       }
       incCounter('dot_explain_completed');
       logEvent('info', 'dot_explain_completed', { provider: result.provider, latency_ms: result.latency_ms, tokens: result.tokens });
@@ -1132,13 +1152,19 @@ export function mountDotRoutes(app: Express) {
     // Prepara exatamente o prompt que será enviado antes de admitir a chamada.
     // A estimativa usa 1 token por 3 caracteres (mais conservadora que /4) e
     // inclui system, contexto, histórico e mensagem; a reserva soma ainda o teto de saída.
-    const responseLimit = dotResponseTokenLimit(access.plan);
+    const budgetBefore = access.demo || !access.empresaId ? null
+      : await dotFeatureTokenSnapshot(access.empresaId, access.plan).catch(() => null);
+    const degraded = Boolean(budgetBefore && budgetBefore.limit > 0
+      && budgetBefore.used >= budgetBefore.limit * 0.8);
+    const responseLimit = degraded
+      ? Math.max(300, Math.floor(dotResponseTokenLimit(access.plan) / 2))
+      : dotResponseTokenLimit(access.plan);
     const responseSystem = `${SYSTEM}
 ORÇAMENTO DESTA RESPOSTA: até ${responseLimit} tokens de saída.
 CONTEXTO: ${contextResult.decision.mode}. ${contextResult.decision.reason}
 REGRA DE FRESCOR: use fatos persistidos do contexto quando suficientes; quando a pergunta pedir estado atual, causa, impacto, comparação, recomendação ou decisão, raciocine novamente com os dados verificados nesta solicitação.
 Entregue uma resposta completa dentro desse orçamento. Priorize, nesta ordem: conclusão, evidências, impacto, recomendação e próximo passo. Evite introduções e repetições desnecessárias.`;
-    const conversationPrompt = buildConversation(contextResult.context, history, message);
+    const conversationPrompt = buildConversation(contextResult.context, degraded ? history.slice(-2) : history, message);
     const inputTokensEstimate = Math.ceil((responseSystem.length + conversationPrompt.length) / 3) + 64;
 
     // Trava final: reserva DURÁVEL (`services/dotLedger.ts`). Demonstração não

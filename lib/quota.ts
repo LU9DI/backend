@@ -62,6 +62,7 @@ export function getTokenLimit(plan: string): number {
  */
 export const FEATURE_TOKEN_LIMITS: Record<string, Record<string, number>> = {
   dot: {
+    ultra: 100_000,
     corporativo: 200_000,
     corp: 200_000,
     rei: 600_000,

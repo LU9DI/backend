@@ -11,17 +11,17 @@ import {
   WA_CATEGORIES, isWaCategory, ensureWhatsappSchema, getConnection, publicConnection,
   saveConnection, disconnect, setPausedAll, listPermissions, setPermission,
   exchangeCode, sendWhatsapp, parseWebhook, processInbound, verifyMetaSignature,
-  whatsappConfig,
+  whatsappConfig, listPendencias, getPendenciaDetail, getWhatsappMetrics, getWhatsappUsage,
 } from '../services/whatsappOfficial.js';
 
 async function access(req: Request) {
-  const gate = await resolveDotGate(req);
+  const gate = await resolveDotGate(req, { allPlans: true });
   if (!gate.allowed || !gate.empresaId) {
     return { ok: false as const, reason: gate.reason || 'Acesso ao Dot não liberado.' };
   }
   return {
     ok: true as const, empresaId: String(gate.empresaId),
-    userId: gate.userId, isOwner: gate.isOwner,
+    userId: gate.userId, isOwner: gate.isOwner, plan: gate.plan,
   };
 }
 type Access = Extract<Awaited<ReturnType<typeof access>>, { ok: true }>;
@@ -46,7 +46,7 @@ export function mountWhatsappOfficialRoutes(app: Express) {
       ok: true, config: whatsappConfig(),
       connection: publicConnection(await getConnection(a.empresaId)),
       permissions: await listPermissions(a.empresaId),
-      categories: WA_CATEGORIES,
+      categories: WA_CATEGORIES, usage: await getWhatsappUsage(a.empresaId, a.plan),
     });
   });
 
@@ -125,9 +125,39 @@ export function mountWhatsappOfficialRoutes(app: Express) {
       text: text ? String(text) : undefined,
       templateName: template_name ? String(template_name) : undefined,
       templateLanguage: template_language ? String(template_language) : undefined,
-      actionIntent: action_intent ? String(action_intent) : undefined,
+      actionIntent: action_intent ? String(action_intent) : undefined, plan: a.plan,
     });
     res.status(result.ok ? 200 : 403).json(result);
+  });
+
+  /* ---------------- Pendências (leitura p/ painel) ---------------- */
+  app.get('/api/dot/whatsapp/pendencias', async (req, res) => {
+    const a = await access(req);
+    if (!a.ok) return res.status(403).json({ ok: false, error: a.reason });
+    await ensureWhatsappSchema();
+    const { status, category, limit, offset } = req.query;
+    if (category && !isWaCategory(String(category))) return res.status(400).json({ ok: false, error: 'Categoria inválida.' });
+    res.json({ ok: true, ...(await listPendencias(a.empresaId, {
+      status: status ? String(status) : undefined,
+      category: category ? String(category) : undefined,
+      limit: limit ? Number(limit) : undefined, offset: offset ? Number(offset) : undefined,
+    })) });
+  });
+
+  app.get('/api/dot/whatsapp/pendencias/metrics', async (req, res) => {
+    const a = await access(req);
+    if (!a.ok) return res.status(403).json({ ok: false, error: a.reason });
+    await ensureWhatsappSchema();
+    res.json({ ok: true, metrics: await getWhatsappMetrics(a.empresaId, a.plan) });
+  });
+
+  app.get('/api/dot/whatsapp/pendencias/:id', async (req, res) => {
+    const a = await access(req);
+    if (!a.ok) return res.status(403).json({ ok: false, error: a.reason });
+    await ensureWhatsappSchema();
+    const detail = await getPendenciaDetail(a.empresaId, String(req.params.id || ''));
+    if (!detail) return res.status(404).json({ ok: false, error: 'Pendência não encontrada.' });
+    res.json({ ok: true, ...detail });
   });
 
   /* ---------------- Webhook oficial ---------------- */
