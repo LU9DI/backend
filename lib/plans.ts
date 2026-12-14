@@ -47,12 +47,12 @@ export function isTrialPlan(plan: string | null | undefined): boolean {
 
 /** Relatório profissional mensal: Pro, Ultra, Corporativo e REI. */
 export function planTemRelatorioMensal(plan: string | null | undefined): boolean {
-  const normalized = String(plan || '').toLowerCase().trim();
-  return ['pro', 'ultra', 'corporativo', 'corporate', 'corp', 'rei'].includes(normalized);
+  const normalized = normalizePlanAlias(plan);
+  return ['pro', 'ultra', 'corporativo', 'rei'].includes(normalized);
 }
 
 export function planTemPdf(plan: string | null | undefined): boolean {
-  const p = String(plan || '').toLowerCase().trim();
+  const p = normalizePlanAlias(plan);
   if (!p) return false;
   if (isTrialPlan(p)) return true;
   if (['pro', 'ultra', 'corporativo', 'rei'].includes(p)) return true;
@@ -61,7 +61,7 @@ export function planTemPdf(plan: string | null | undefined): boolean {
 
 /** Relatório inteligente (texto → n8n). Inicial NÃO tem. Trial e Pro+ sim. */
 export function planTemRelatorio(plan: string | null | undefined): boolean {
-  const p = String(plan || '').toLowerCase().trim();
+  const p = normalizePlanAlias(plan);
   if (!p) return false;
   if (p === 'inicial') return false;
   if (isTrialPlan(p)) return true;

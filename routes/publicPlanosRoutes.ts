@@ -13,7 +13,7 @@ const LABELS: Record<string, string> = {
   pro: 'Pro',
   ultra: 'Ultra',
   corporativo: 'Corporativo',
-  rei: 'REI',
+  rei: 'Enterprise',
 };
 
 const FEATURES: Record<string, { features: string[]; missingFeatures?: string[]; highlight?: boolean }> = {

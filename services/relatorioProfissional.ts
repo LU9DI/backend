@@ -92,7 +92,9 @@ const PLAN_ORDER = ['inicial', 'pro', 'ultra', 'corporativo', 'rei'];
 
 function normalizePlan(value: unknown): string {
   const p = String(value || '').trim().toLowerCase();
-  if (p === 'corp' || p === 'corporate') return 'corporativo';
+  if (p === 'corp' || p === 'corporate' || p === 'corporativo-anual') return 'corporativo';
+  if (p === 'enterprise' || p === 'enterprise-anual' || p === 'rei-anual') return 'rei';
+  if (p.endsWith('-anual')) return PLANOS_OFICIAIS.includes(p.slice(0, -6) as any) ? p.slice(0, -6) : 'pro';
   if (p === 'teste' || p === 'test' || p.startsWith('trial')) return 'trial';
   return PLANOS_OFICIAIS.includes(p as any) ? p : 'pro';
 }
