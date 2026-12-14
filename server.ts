@@ -60,6 +60,8 @@ import { mountDotAccessRoutes } from './routes/dotAccessRoutes.js';
 import { mountDotAgentRoutes } from './routes/dotAgentRoutes.js';
 import { mountDotAgentMissionRoutes } from './routes/dotAgentMissionRoutes.js';
 import { mountDotAdminRoutes } from './routes/dotAdminRoutes.js';
+import { mountWhatsappOfficialRoutes } from './routes/whatsappOfficialRoutes.js';
+import { ensureWhatsappSchema } from './services/whatsappOfficial.js';
 import { mountAdminOwnerRoutes } from './routes/adminOwnerRoutes.js';
 import { ensureEmpresaOwnerSchema } from './lib/empresaOwnership.js';
 import { ensureDotAdminSecuritySchema } from './services/dotAdminSecurity.js';
@@ -157,7 +159,7 @@ app.use((req, res, next) => {
 });
 app.use((req, res, next) => {
   // Stripe and Resend need the exact raw payload for signature verification.
-  if (req.originalUrl?.startsWith('/api/webhook/stripe') || req.originalUrl?.startsWith('/api/n8n/acquisition/email-events') || req.originalUrl?.startsWith('/mcp')) return next();
+  if (req.originalUrl?.startsWith('/api/webhook/stripe') || req.originalUrl?.startsWith('/api/webhook/whatsapp') || req.originalUrl?.startsWith('/api/n8n/acquisition/email-events') || req.originalUrl?.startsWith('/mcp')) return next();
   return express.json({ limit: '20kb' })(req, res, next);
 });
 app.use('/api/n8n/acquisition/email-events', express.raw({ type: 'application/json', limit: '100kb' }));
@@ -274,6 +276,7 @@ let server: Server | null = null;
 let shuttingDown = false;
 /** `true` só depois de VALIDAR o schema do ledger criado pela migração central. */
 let dotLedgerReady = false;
+let whatsappSchemaReady = false;
 
 /**
  * Componentes de background com parada SÍNCRONA (timer). O DOT NÒO entra aqui:
@@ -513,6 +516,13 @@ export async function startServer() {
   } catch (e) {
     console.warn('dot admin schema:', e);
   }
+  try {
+    await ensureWhatsappSchema();
+    whatsappSchemaReady = true;
+  } catch (e) {
+    // Fail-closed: sem schema, rotas do WhatsApp oficial não são montadas.
+    console.warn('whatsapp schema:', e);
+  }
 
   await runSentimentBackfillOnBoot();
   await runLgpdSweepOnBoot();
@@ -561,6 +571,8 @@ export async function startServer() {
       mountDotAgentRoutes(app);
       mountDotAgentMissionRoutes(app);
       mountDotAdminRoutes(app);
+      if (whatsappSchemaReady) mountWhatsappOfficialRoutes(app);
+      else console.error('[whatsapp] schema inválido — WhatsApp oficial NÃO ativado (fail-closed).');
       startDotMonitorScheduler();
       startDotAgentWorker();
       console.log('[dot] Filtra Dot habilitado: rotas + monitor + agente em background.');
