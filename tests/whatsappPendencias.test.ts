@@ -4,7 +4,7 @@ import {
   ensureWhatsappSchema, saveConnection, setPermission, processInbound, sendWhatsapp,
   listPendencias, getPendenciaDetail, getWhatsappMetrics, getWhatsappUsage,
   getCachedResponse, putCachedResponse, recordTokenUsage, tokenBudgetState,
-  whatsappPlanLimits, type WaDb,
+  whatsappPlanLimits, abrirPendenciaAvaliacao, type WaDb,
 } from '../services/whatsappOfficial.js';
 import { dotPlanAllowed } from '../services/dotAccessGate.js';
 
@@ -179,5 +179,19 @@ describe('pendências fase 0 + cotas', () => {
     }
     assert.equal(whatsappPlanLimits('pro', { ...ENV, WA_QUOTA_PRO_PROACTIVE: '9' } as any).proactive_limit, 9);
     assert.equal(whatsappPlanLimits('enterprise', { ...ENV, WA_QUOTA_ENTERPRISE_PROACTIVE: '9' } as any).proactive_limit, 9);
+  });
+
+  it('avaliação 0-3 abre pendência na fila do Dot', async () => {
+    const db = fakeDb();
+    const r = await abrirPendenciaAvaliacao({ empresaId:'emp1', customerPhone:'5511999998888', rating:2, comment:'Atrasou', reviewId:7 }, db);
+    assert.ok(r.pendenciaId);
+    const list = await listPendencias('emp1', {}, db);
+    assert.equal(list.total, 1);
+    assert.equal(list.pendencias[0].customer_phone, '5511999998888');
+    assert.equal(list.pendencias[0].status, 'triada');
+    // Segunda avaliação do mesmo cliente reusa a pendência.
+    const r2 = await abrirPendenciaAvaliacao({ empresaId:'emp1', customerPhone:'5511999998888', rating:1, reviewId:8 }, db);
+    assert.equal(r2.pendenciaId, r.pendenciaId);
+    assert.equal((await listPendencias('emp1', {}, db)).total, 1);
   });
 });

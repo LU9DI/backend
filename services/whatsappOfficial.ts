@@ -252,6 +252,19 @@ export async function processInbound(msg: InboundMessage, db?: WaDb) {
   return { ok: true, duplicate: false as const, empresaId, pendenciaId: String(pend.id), optOut, human };
 }
 
+
+/** Avaliação 0-3 vira pendência na fila do Dot para resolver no WhatsApp. */
+export async function abrirPendenciaAvaliacao(input:{empresaId:string;customerPhone:string;rating:number;comment?:string;reviewId?:number|string},db?:WaDb){
+  const d=dbOf(db); await ensureWhatsappSchema(d); const ts=now();
+  let pend=await d.get('SELECT * FROM whatsapp_pendencias WHERE empresa_id=? AND customer_phone=?',[input.empresaId,input.customerPhone]);
+  if(!pend){const id=uid();await d.run(`INSERT INTO whatsapp_pendencias (id, empresa_id, customer_phone, category, status, last_inbound_at, created_at, updated_at) VALUES (?, ?, ?, 'outro', 'triada', ?, ?, ?)`,[id,input.empresaId,input.customerPhone,ts,ts,ts]);pend=await d.get('SELECT * FROM whatsapp_pendencias WHERE id=?',[id]);}
+  else await d.run(`UPDATE whatsapp_pendencias SET status=?, last_inbound_at=?, updated_at=? WHERE id=?`,['triada',ts,ts,pend.id]);
+  const body=`Avaliação ${input.rating} de 5 pelo link de avaliação.${input.comment?` Comentário: ${input.comment.slice(0,500)}`:''}`;
+  await d.run(`INSERT INTO whatsapp_messages (id, empresa_id, pendencia_id, wa_message_id, direction, body, status, created_at) VALUES (?, ?, ?, ?, 'inbound', ?, 'received', ?)`,[uid(),input.empresaId,pend.id,`avaliacao:${input.reviewId??uid()}`,body,ts]);
+  await audit(input.empresaId,'avaliacao.pendencia_aberta',{rating:input.rating,origem:'avaliacao'},String(pend.id),d);
+  return {pendenciaId:String(pend.id)};
+}
+
 /* ------------------------------------------------------------ Graph API */
 type FetchImpl = typeof fetch;
 const graphBase = (env: NodeJS.ProcessEnv = process.env) =>
