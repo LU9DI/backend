@@ -33,7 +33,7 @@ export async function criarReview(input:ReviewInput,db:Database=getDb()):Promise
   const locale=normalizeLocale(input.locale);
   const unidadeId=input.unidade_id?String(input.unidade_id).trim().slice(0,100):null;
   let clientWpp:string|null=null;
-  if(!isTest&&rating<=3){clientWpp=normalizarWhatsapp(input.client_whatsapp);if(!clientWpp)throw new ReviewValidationError('Informe seu WhatsApp/telefone para a empresa poder retornar o contato.');}
+  clientWpp=input.client_whatsapp?normalizarWhatsapp(input.client_whatsapp):null;
   let empresaId:string|null=null;let nomeEmpresa:string|undefined;let plan='trial';let slugOrId:string|undefined;let empresaWpp:string|null=null;
   if(empresaRef){
     const emp=await findEmpresa(empresaRef);if(!emp)throw new ReviewNotFoundError();

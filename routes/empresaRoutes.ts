@@ -25,6 +25,7 @@ import {
 import { autenticarToken, isAdminUser, type AuthRequest } from '../lib/auth.js';
 import { ensureUnidadesSchema } from '../lib/unidades.js';
 import { loadCompanyReviewsCached } from '../services/companyReviewsCache.js';
+import { parsePlaceId, writeReviewUrl, getGoogleProfile, channelReviewLinks, ensureGoogleReviewsSchema } from '../services/googleReviews.js';
 
 const APP_URL = process.env.APP_URL || process.env.FRONTEND_URL || 'http://localhost:3000';
 
@@ -597,7 +598,8 @@ export function mountEmpresaRoutes(app: Express) {
         nome: empresa.nome_empresa,
         empresa_id: empresa.id,
         slug: empresa.slug,
-        google_review_url: empresa.google_review_url || null,
+        google_review_url: writeReviewUrl(empresa.google_place_id || parsePlaceId(empresa.google_review_url), empresa.google_review_url),
+        google_place_id: empresa.google_place_id || parsePlaceId(empresa.google_review_url),
         whatsapp: wpp,
         whatsapp_url: linkWhatsapp(wpp),
         plan: empresa.plan,
@@ -695,18 +697,22 @@ export function mountEmpresaRoutes(app: Express) {
         return res.status(403).json({ error: 'Sem permissão.' });
       }
       let url = String(req.body.google_review_url || req.body.url || '').trim();
-      if (!url) {
-        await getDb().run(`UPDATE empresas SET google_review_url = NULL WHERE id = ?`, [empresa.id]);
-        return res.json({ success: true, google_review_url: null });
+      const placeId = parsePlaceId(req.body.google_place_id || req.body.place_id) || parsePlaceId(url);
+      if (!url && !placeId) {
+        await ensureGoogleReviewsSchema();
+        await getDb().run(`UPDATE empresas SET google_review_url = NULL, google_place_id = NULL WHERE id = ?`, [empresa.id]);
+        return res.json({ success: true, google_review_url: null, google_place_id: null });
       }
+      if (!url && placeId) url = writeReviewUrl(placeId) || '';
       if (!/^https?:\/\//i.test(url)) {
         return res.status(400).json({ error: 'URL inválida. Use http:// ou https://' });
       }
       if (url.length > 500) {
         return res.status(400).json({ error: 'URL muito longa (máx. 500).' });
       }
-      await getDb().run(`UPDATE empresas SET google_review_url = ? WHERE id = ?`, [url, empresa.id]);
-      res.json({ success: true, google_review_url: url });
+      await ensureGoogleReviewsSchema();
+      await getDb().run(`UPDATE empresas SET google_review_url = ?, google_place_id = ? WHERE id = ?`, [url, placeId, empresa.id]);
+      res.json({ success: true, google_review_url: url, google_place_id: placeId, write_review_url: writeReviewUrl(placeId, url) });
     })
   );
 
@@ -926,6 +932,7 @@ export function mountEmpresaRoutes(app: Express) {
             expira_em: empresa.expira_em,
             cancel_at_period_end: Number(empresa.cancel_at_period_end) === 1,
             google_review_url: empresa.google_review_url || null,
+            google: await getGoogleProfile(empresa),
             whatsapp: wpp,
             whatsapp_url: linkWhatsapp(wpp),
             locale: empresa.locale || 'pt',
@@ -991,6 +998,7 @@ export function mountEmpresaRoutes(app: Express) {
           },
           links: {
             avaliacao: `${base}/avaliacao/${ref}`,
+            avaliacao_canais: channelReviewLinks(base, ref),
             painel: `${base}/painel/${ref}`,
             widget: `${base}/widget/${ref}`,
             embed: `${base}/avaliacao/${ref}`,
