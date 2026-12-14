@@ -40,7 +40,9 @@ export async function ensureUnidadesSchema(db: Database = getDb()) {
 }
 
 export function planPermiteUnidades(plan: string | null | undefined): boolean {
-  const p = String(plan || '').toLowerCase().trim();
+  let p = String(plan || '').toLowerCase().trim().replace(/-anual$/, '');
+  if (p === 'corp' || p === 'corporate') p = 'corporativo';
+  if (p === 'enterprise') p = 'rei';
   return p === 'corporativo' || p === 'rei' || p === 'trial' || p === 'teste';
 }
 

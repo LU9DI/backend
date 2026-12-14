@@ -45,6 +45,9 @@ test('relatório e IA por plano', () => {
   assert.equal(planTemRelatorio('trial'), true);
   assert.equal(planTemIA('inicial'), false);
   assert.equal(planTemIA('ultra'), true);
+  assert.equal(planTemRelatorio('ultra-anual'), true);
+  assert.equal(planTemRelatorio('enterprise'), true);
+  assert.equal(planTemRelatorio('inicial-anual'), false);
   assert.equal(isTrialPlan('teste'), true);
 });
 
@@ -53,6 +56,10 @@ test('tokens e unidades', () => {
   assert.ok(getTokenLimit('rei') > getTokenLimit('ultra'));
   assert.equal(planPermiteUnidades('corporativo'), true);
   assert.equal(planPermiteUnidades('pro'), false);
+  assert.equal(planPermiteUnidades('corporativo-anual'), true);
+  assert.equal(planPermiteUnidades('enterprise'), true);
+  assert.equal(PLANOS['inicial'].reviewLimit, 100);
+  assert.equal(PLANOS['pro-anual'].reviewLimit, 300);
 });
 
 console.log('billingActivate.test done');

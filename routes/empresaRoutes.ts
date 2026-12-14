@@ -24,6 +24,7 @@ import {
 } from '../lib/quota.js';
 import { autenticarToken, isAdminUser, type AuthRequest } from '../lib/auth.js';
 import { ensureUnidadesSchema } from '../lib/unidades.js';
+import { normalizePlanAlias } from '../lib/plans.js';
 import { loadCompanyReviewsCached } from '../services/companyReviewsCache.js';
 import { parsePlaceId, writeReviewUrl, getGoogleProfile, channelReviewLinks, ensureGoogleReviewsSchema } from '../services/googleReviews.js';
 
@@ -44,7 +45,7 @@ const planPatchLimiter = rateLimit({
 });
 
 function nivelDashboard(plan: string): 'basico' | 'pro' | 'ultra' | 'executivo' {
-  const p = String(plan || 'trial').toLowerCase();
+  const p = normalizePlanAlias(plan || 'trial');
   if (isTrialPlan(p)) return 'executivo';
   if (p === 'rei' || p === 'corporativo') return 'executivo';
   if (p === 'ultra') return 'ultra';
@@ -475,7 +476,7 @@ async function loadReviewsSafe(db: any, empresaId: string, limit: number): Promi
 function emptyPainelPayload(empresa: any, reason?: string) {
   const base = APP_URL.replace(/\/$/, '');
   const ref = empresa.slug || empresa.id;
-  const plan = String(empresa.plan || 'trial').toLowerCase();
+  const plan = normalizePlanAlias(empresa.plan || 'trial');
   const trial = isTrialPlan(plan);
   const nivel = nivelDashboard(plan);
   const tem_ia = trial || planTemIA(plan);
@@ -739,7 +740,7 @@ export function mountEmpresaRoutes(app: Express) {
           console.warn('ensurePainelColumns:', e?.message || e);
         }
 
-        const planAtual = String(empresa.plan || 'trial').toLowerCase();
+        const planAtual = normalizePlanAlias(empresa.plan || 'trial');
         // A análise respeita a capacidade do plano; a UI recebe apenas os feedbacks recentes.
         const rows = await loadReviewsSafe(db, empresa.id, getFeedbackLimit(planAtual));
 
@@ -887,7 +888,7 @@ export function mountEmpresaRoutes(app: Express) {
 
         const serie_14d = serieUltimosDias(reais, 14);
 
-        const plan = String(empresa.plan || 'trial').toLowerCase();
+        const plan = normalizePlanAlias(empresa.plan || 'trial');
         const trial = isTrialPlan(plan);
         const nivel = nivelDashboard(plan);
               const tem_ia = trial || planTemIA(plan);

@@ -52,7 +52,7 @@ export function mountUnidadeRoutes(app: Express) {
 
       if (!planPermiteUnidades(emp.plan)) {
         return res.status(403).json({
-          error: 'Multi-unidades disponível nos planos Corporativo, Rei ou trial.',
+          error: 'Multi-unidades disponível nos planos Corporativo, Enterprise ou teste gratuito.',
           plan: emp.plan,
         });
       }
@@ -64,7 +64,7 @@ export function mountUnidadeRoutes(app: Express) {
 
       await ensureUnidadesSchema(getDb());
       const existing = await listUnidades(emp.id);
-      const max = String(emp.plan).toLowerCase() === 'rei' ? 50 : 15;
+      const max = ['rei', 'rei-anual', 'enterprise', 'enterprise-anual'].includes(String(emp.plan).toLowerCase()) ? 50 : 15;
       if ((existing || []).length >= max) {
         return res.status(400).json({ error: `Limite de ${max} unidades neste plano.` });
       }
