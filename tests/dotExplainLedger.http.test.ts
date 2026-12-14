@@ -173,6 +173,9 @@ suite('Dot /api/dot/explain + ledger (provedor simulado)', () => {
     providerCalls = 0;
     await db.run('DELETE FROM dot_budget_reservations WHERE empresa_id IN (?,?,?)', [EMPRESA, EMPRESA_EXAUSTA, EMPRESA_DEMO]);
     await db.run('DELETE FROM ai_usage WHERE empresa_id IN (?,?,?)', [EMPRESA, EMPRESA_EXAUSTA, EMPRESA_DEMO]);
+    // Cache do explain é legítimo só p/ repetição idêntica; sem limpar,
+    // o sucesso do 1º caso responderia os casos de falha seguintes.
+    await db.run('DELETE FROM dot_response_cache WHERE empresa_id IN (?,?,?)', [EMPRESA, EMPRESA_EXAUSTA, EMPRESA_DEMO]).catch(() => {});
   });
 
   test('autenticado: 200, reserva liquidada e consumo real (in/out) registrado', async () => {
