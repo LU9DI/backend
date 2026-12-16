@@ -9,16 +9,13 @@ export {
 
 import type { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import type { AuthRequest } from '../lib/auth.js';
+import { extrairToken, type AuthRequest } from '../lib/auth.js';
 
 export function makeAutenticarToken(JWT_SECRET: string, _cookieName = 'auth_token') {
   return function autenticarToken(req: AuthRequest, res: Response, next: NextFunction) {
-    const fromCookie =
-      req.cookies?.auth_token || req.cookies?.saas_auth_token;
-    const authHeader = req.headers['authorization'];
-    const token =
-      fromCookie ||
-      (authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null);
+    // Mesmo gate do JWT fase 2 (lib/auth.ts): cookie primeiro, Bearer legado
+    // contado e recusado após JWT_LEGACY_BEARER_UNTIL/DISABLED.
+    const token = extrairToken(req);
     if (!token) return res.status(401).json({ error: 'Token não fornecido.' });
     try {
       const decoded = jwt.verify(token, JWT_SECRET) as any;
@@ -29,3 +26,4 @@ export function makeAutenticarToken(JWT_SECRET: string, _cookieName = 'auth_toke
     }
   };
 }
+

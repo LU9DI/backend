@@ -53,11 +53,56 @@ export function clearAuthCookie(res: Response) {
   res.clearCookie('auth_token', base);
 }
 
+/**
+ * JWT fase 2: encerramento do Bearer legado (cookie httpOnly é o caminho).
+ * Compatível por padrão: sem env, Bearer continua aceito, mas cada uso é
+ * contado e logado (máx. 1 log/min, sem o token) para medir clientes legados.
+ * Corte: JWT_LEGACY_BEARER_UNTIL=<ISO 8601> — após a data, Bearer sem cookie
+ * é recusado. JWT_LEGACY_BEARER_DISABLED=true recusa de imediato.
+ * Data inválida não quebra clientes: aceita e avisa (corrigir a env).
+ */
+let legacyBearerUses = 0;
+let legacyBearerLastLogMs = 0;
+let legacyBearerWarnedInvalidUntil = false;
+
+export function legacyBearerUseCount(): number {
+  return legacyBearerUses;
+}
+
+export function legacyBearerAllowed(now: Date = new Date()): boolean {
+  if (process.env.JWT_LEGACY_BEARER_DISABLED === 'true') return false;
+  const until = process.env.JWT_LEGACY_BEARER_UNTIL?.trim();
+  if (!until) return true;
+  const cutoffMs = Date.parse(until);
+  if (Number.isNaN(cutoffMs)) {
+    if (!legacyBearerWarnedInvalidUntil) {
+      legacyBearerWarnedInvalidUntil = true;
+      console.warn('[jwt-fase2] JWT_LEGACY_BEARER_UNTIL inválida; Bearer legado segue aceito até corrigir a env.');
+    }
+    return true;
+  }
+  return now.getTime() <= cutoffMs;
+}
+
+function registrarUsoBearerLegado(): void {
+  legacyBearerUses += 1;
+  const nowMs = Date.now();
+  if (nowMs - legacyBearerLastLogMs >= 60_000) {
+    legacyBearerLastLogMs = nowMs;
+    const until = process.env.JWT_LEGACY_BEARER_UNTIL?.trim() || 'sem data de corte';
+    console.warn(`[jwt-fase2] Bearer legado usado (total no processo: ${legacyBearerUses}; corte: ${until}).`);
+  }
+}
+
 export function extrairToken(req: Request): string | null {
   const fromCookie = req.cookies?.[COOKIE_NAME] || req.cookies?.auth_token;
   if (fromCookie) return fromCookie;
   const authHeader = req.headers['authorization'];
-  if (authHeader?.startsWith('Bearer ')) return authHeader.slice(7);
+  if (authHeader?.startsWith('Bearer ')) {
+    if (!legacyBearerAllowed()) return null;
+    registrarUsoBearerLegado();
+    return authHeader.slice(7);
+  }
   return null;
 }
 
@@ -145,3 +190,4 @@ export function empresaInformadaPertenceAoToken(req: Request, empresaId: string)
 export function isAdminUser(user?: { empresa_id?: string; role?: string; platform_admin?: boolean; email?: string; scope?: string }): boolean {
   return isPlatformAdminPrincipal(user);
 }
+
