@@ -14,20 +14,21 @@ import { abrirPendenciaAvaliacao } from './whatsappOfficial.js';
 import { scheduleProactiveOutreach } from './dotProactiveOutreach.js';
 import { writeReviewUrl, parsePlaceId } from './googleReviews.js';
 export type ReviewInput={name?:string;comment?:string;rating:number;empresa_id?:string;empresa_ref?:string;website?:string;is_test?:boolean;company_self?:boolean;ip?:string;client_whatsapp?:string;locale?:string;unidade_id?:string;proactive_consent?:boolean};
-export type ReviewResult={success:true;id:number|undefined;ai:boolean;is_test?:boolean;sentiment?:string;ai_skipped_quota?:boolean;locale?:string;whatsapp_empresa_url?:string|null;whatsapp_mensagem?:string|null;google_review_url:string|null;recuperacao_whatsapp:boolean;whatsapp_aviso:string;pendencia_id?:string|null};
-/** Aviso educado de WhatsApp: texto IDENTICO para notas 1-5 (nunca varia
- * por nota, nunca condiciona o convite Google, WhatsApp sempre opcional). */
+export type ReviewResult={success:true;id:number|undefined;ai:boolean;is_test?:boolean;sentiment?:string;ai_skipped_quota?:boolean;locale?:string;whatsapp_empresa_url?:string|null;whatsapp_mensagem?:string|null;google_review_url:string|null;recuperacao_whatsapp:boolean;whatsapp_aviso:string|null;pendencia_id?:string|null};
+/** Aviso educado de WhatsApp: somente notas 1-3 (ordem Lucas 2026-12-17);
+ * 4-5 redirecionam ao Google no front. WhatsApp sempre opcional. */
 export const WHATSAPP_AVISO='Se preferir, você também pode falar com a empresa pelo WhatsApp. É opcional e não muda nada na sua avaliação.';
-/** Mensagem pre-preenchida cliente->empresa, identica para notas 1-5:
+/** Mensagem pre-preenchida cliente->empresa (notas 1-3):
  * sem nota, sem comentario e sem tom de insatisfacao. */
 export function mensagemWhatsappAviso(nomeEmpresa?:string):string{
   const empresa=(nomeEmpresa||'vocês').trim();
   return `Olá, ${empresa}! Acabei de registrar um feedback pelo link de avaliação e gostaria de conversar, se possível. Obrigado!`;
 }
-/** Anti-review-gating: convite Google e aviso WhatsApp idênticos para notas 1–5; WhatsApp é só recuperação/pendência, nunca condição do convite. */
-export function reviewOutcome(rating:number,googleReviewUrl:string|null,empresaWpp?:string|null,nomeEmpresa?:string):{google_review_url:string|null;recuperacao_whatsapp:boolean;whatsapp_aviso:string;whatsapp_empresa_url:string|null;whatsapp_mensagem:string|null}{
-  const whatsapp_mensagem=empresaWpp?mensagemWhatsappAviso(nomeEmpresa):null;
-  return{google_review_url:googleReviewUrl,recuperacao_whatsapp:rating<=3,whatsapp_aviso:WHATSAPP_AVISO,whatsapp_empresa_url:empresaWpp?linkWhatsapp(empresaWpp,whatsapp_mensagem||undefined):null,whatsapp_mensagem};
+/** Google sempre no retorno; aviso/link WhatsApp só 1–3 (recuperação). */
+export function reviewOutcome(rating:number,googleReviewUrl:string|null,empresaWpp?:string|null,nomeEmpresa?:string):{google_review_url:string|null;recuperacao_whatsapp:boolean;whatsapp_aviso:string|null;whatsapp_empresa_url:string|null;whatsapp_mensagem:string|null}{
+  const aviso=rating<=3;
+  const whatsapp_mensagem=aviso&&empresaWpp?mensagemWhatsappAviso(nomeEmpresa):null;
+  return{google_review_url:googleReviewUrl,recuperacao_whatsapp:aviso,whatsapp_aviso:aviso?WHATSAPP_AVISO:null,whatsapp_empresa_url:whatsapp_mensagem&&empresaWpp?linkWhatsapp(empresaWpp,whatsapp_mensagem):null,whatsapp_mensagem};
 }
 export class ReviewNotFoundError extends Error{status=404;constructor(message='Empresa não encontrada.'){super(message);this.name='ReviewNotFoundError';}}
 export class ReviewQuotaError extends Error{status=429;constructor(message:string){super(message);this.name='ReviewQuotaError';}}
