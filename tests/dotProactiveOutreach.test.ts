@@ -247,26 +247,30 @@ describe('abrirPendenciaAvaliacao não finge inbound', () => {
   });
 });
 
-describe('reviewOutcome: aviso WhatsApp e Google idênticos 1-5', () => {
+describe('reviewOutcome: aviso WhatsApp só 1-3, Google sempre', () => {
   const GOOGLE = 'https://search.google.com/local/writereview?placeid=ChIJabc123456';
-  it('aviso, mensagem, link e Google iguais para todas as notas', () => {
+  it('1-3 aviso/link; 4-5 sem aviso, Google presente', () => {
     const outs = [1, 2, 3, 4, 5].map((r) => reviewOutcome(r, GOOGLE, '5511999998888', 'Loja X'));
-    for (const o of outs) {
-      assert.equal(o.google_review_url, GOOGLE);
+    for (const o of outs) assert.equal(o.google_review_url, GOOGLE);
+    for (const o of outs.slice(0, 3)) {
       assert.equal(o.whatsapp_aviso, WHATSAPP_AVISO);
-      assert.equal(o.whatsapp_mensagem, outs[0].whatsapp_mensagem);
-      assert.equal(o.whatsapp_empresa_url, outs[0].whatsapp_empresa_url);
+      assert.ok(o.whatsapp_empresa_url);
       assert.doesNotMatch(o.whatsapp_mensagem!, /insatisfeito|nota|★/i);
+    }
+    for (const o of outs.slice(3)) {
+      assert.equal(o.whatsapp_aviso, null);
+      assert.equal(o.whatsapp_empresa_url, null);
+      assert.equal(o.whatsapp_mensagem, null);
     }
     assert.deepEqual(outs.map((o) => o.recuperacao_whatsapp), [true, true, true, false, false]);
   });
-  it('sem WhatsApp da empresa: aviso igual, link null em todas as notas', () => {
-    for (const r of [1, 2, 3, 4, 5]) {
+  it('sem WhatsApp da empresa: aviso 1-3, link null; 4-5 sem aviso', () => {
+    for (const r of [1, 2, 3]) {
       const o = reviewOutcome(r, GOOGLE, null, 'Loja X');
       assert.equal(o.whatsapp_aviso, WHATSAPP_AVISO);
       assert.equal(o.whatsapp_empresa_url, null);
-      assert.equal(o.google_review_url, GOOGLE);
     }
+    for (const r of [4, 5]) assert.equal(reviewOutcome(r, GOOGLE, null, 'Loja X').whatsapp_aviso, null);
   });
 });
 
