@@ -134,6 +134,8 @@ export const REVIEW_COLUMNS = [
   'unidade_id',
   'treated_at',
   'treated_note',
+  'proactive_consent',
+  'proactive_consent_at',
 ] as const;
 
 export type ReviewColumn = (typeof REVIEW_COLUMNS)[number];
@@ -424,6 +426,8 @@ async function migrateReviewsColumns(db: Database | PgDatabase): Promise<void> {
     unidade_id: 'TEXT',
     treated_at: 'TIMESTAMPTZ',
     treated_note: 'TEXT',
+    proactive_consent: 'INTEGER DEFAULT 0',
+    proactive_consent_at: 'TIMESTAMPTZ',
   };
   for (const [column, definition] of Object.entries(definitions)) {
     await addColumnIfMissing(db, 'reviews', column, definition);

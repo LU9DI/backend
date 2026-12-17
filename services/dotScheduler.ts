@@ -3,6 +3,7 @@ import { getDotPreferences } from './dotPreferences.js';
 import { runDotMonitor } from './dotMonitor.js';
 import { monitorDueDotFollowUps } from './dotFollowUp.js';
 import { withDotLock } from './dotCoordination.js';
+import { processDueProactiveOutreach, proactiveEnabled } from './dotProactiveOutreach.js';
 
 type DotSchedulerStatus = {
   running: boolean;
@@ -19,6 +20,7 @@ type DotSchedulerStatus = {
   events_created: number;
   decisions_created: number;
   actions_prepared: number;
+  proactive_processed: number;
 };
 
 const schedulerStatus: DotSchedulerStatus = {
@@ -36,6 +38,7 @@ const schedulerStatus: DotSchedulerStatus = {
   events_created: 0,
   decisions_created: 0,
   actions_prepared: 0,
+  proactive_processed: 0,
 };
 
 let timer: NodeJS.Timeout | null = null;
@@ -67,6 +70,8 @@ async function ensureSchedulerColumn() {
 export function getDotSchedulerStatus() {
   return {
     ...schedulerStatus,
+    // So o estado do gate (nunca nome de template/segredo).
+    proactive_gate_enabled: proactiveEnabled(),
     timer_active: Boolean(timer),
     tick_ms: Math.max(60_000, Number(process.env.FILTRA_DOT_MONITOR_TICK_MS || 300_000)),
   };
@@ -122,6 +127,19 @@ async function runDueDotMonitorsUnlocked() {
     let actionsPrepared = 0;
     const results = [];
 
+    // Outreach proativo do Dot na mesma rodada/lock do scheduler. Gate
+    // desligado (padrao): nem chama o processador — zero DDL/envio.
+    // Falha aqui nao derruba monitor/follow-ups da rodada.
+    let proactiveProcessed = 0;
+    if (proactiveEnabled()) {
+      try {
+        const proactiveResults = await processDueProactiveOutreach();
+        proactiveProcessed = proactiveResults.length;
+      } catch (error) {
+        console.warn('[dot-scheduler] outreach proativo falhou', { error: errorMessage(error).slice(0, 300) });
+      }
+    }
+
     const followUpResults = await monitorDueDotFollowUps();
     const followupsProcessed = followUpResults.length;
     for (const followup of followUpResults) {
@@ -167,6 +185,7 @@ async function runDueDotMonitorsUnlocked() {
     schedulerStatus.events_created = eventsCreated;
     schedulerStatus.decisions_created = decisionsCreated;
     schedulerStatus.actions_prepared = actionsPrepared;
+    schedulerStatus.proactive_processed = proactiveProcessed;
 
     console.log('[dot-scheduler] rodada concluída', {
       eligible_companies: companies?.length || 0,
@@ -178,10 +197,11 @@ async function runDueDotMonitorsUnlocked() {
       events: eventsCreated,
       decisions: decisionsCreated,
       actions_prepared: actionsPrepared,
+      proactive_processed: proactiveProcessed,
       duration_ms: schedulerStatus.duration_ms,
     });
 
-    return { ok: true, processed, skipped, results, followups: followUpResults };
+    return { ok: true, processed, skipped, results, followups: followUpResults, proactive_processed: proactiveProcessed };
   } catch (error) {
     schedulerStatus.last_error_at = new Date().toISOString();
     schedulerStatus.last_error = errorMessage(error).slice(0, 500);
