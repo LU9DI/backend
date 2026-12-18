@@ -17,7 +17,7 @@ export type ReviewInput={name?:string;comment?:string;rating:number;empresa_id?:
 export type ReviewResult={success:true;id:number|undefined;ai:boolean;is_test?:boolean;sentiment?:string;ai_skipped_quota?:boolean;locale?:string;whatsapp_empresa_url?:string|null;whatsapp_mensagem?:string|null;google_review_url:string|null;recuperacao_whatsapp:boolean;whatsapp_aviso:string|null;pendencia_id?:string|null};
 /** Aviso educado de WhatsApp: somente notas 1-3 (ordem Lucas 2026-12-17);
  * 4-5 redirecionam ao Google no front. WhatsApp sempre opcional. */
-export const WHATSAPP_AVISO='Se preferir, você também pode falar com a empresa pelo WhatsApp. É opcional e não muda nada na sua avaliação.';
+export const WHATSAPP_AVISO='Sentimos muito pela experiência. Se puder, chame a empresa no WhatsApp para tentarmos resolver antes. É opcional e não muda nada na sua avaliação no Google.';
 /** Mensagem pre-preenchida cliente->empresa (notas 1-3):
  * sem nota, sem comentario e sem tom de insatisfacao. */
 export function mensagemWhatsappAviso(nomeEmpresa?:string):string{
