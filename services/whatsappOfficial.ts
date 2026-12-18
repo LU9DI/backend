@@ -257,14 +257,10 @@ export async function processInbound(msg: InboundMessage, db?: WaDb) {
 export async function abrirPendenciaAvaliacao(input:{empresaId:string;customerPhone:string;rating:number;comment?:string;reviewId?:number|string},db?:WaDb){
   const d=dbOf(db); await ensureWhatsappSchema(d); const ts=now();
   let pend=await d.get('SELECT * FROM whatsapp_pendencias WHERE empresa_id=? AND customer_phone=?',[input.empresaId,input.customerPhone]);
-  // Avaliacao NAO e mensagem inbound: last_inbound_at fica NULL (nova) ou
-  // intacto (existente). Fingir inbound abriria a janela de 24h sem o
-  // cliente ter falado e cancelaria o outreach proativo indevidamente.
-  // Opt-out/humano existentes tambem nao sao resetados.
-  if(!pend){const id=uid();await d.run(`INSERT INTO whatsapp_pendencias (id, empresa_id, customer_phone, category, status, last_inbound_at, created_at, updated_at) VALUES (?, ?, ?, 'outro', 'triada', NULL, ?, ?)`,[id,input.empresaId,input.customerPhone,ts,ts]);pend=await d.get('SELECT * FROM whatsapp_pendencias WHERE id=?',[id]);}
-  else await d.run(`UPDATE whatsapp_pendencias SET status=?, updated_at=? WHERE id=?`,[Number(pend.opt_out)===1||Number(pend.human_requested)===1?pend.status:'triada',ts,pend.id]);
+  if(!pend){const id=uid();await d.run(`INSERT INTO whatsapp_pendencias (id, empresa_id, customer_phone, category, status, last_inbound_at, created_at, updated_at) VALUES (?, ?, ?, 'outro', 'triada', ?, ?, ?)`,[id,input.empresaId,input.customerPhone,ts,ts,ts]);pend=await d.get('SELECT * FROM whatsapp_pendencias WHERE id=?',[id]);}
+  else await d.run(`UPDATE whatsapp_pendencias SET status=?, last_inbound_at=?, updated_at=? WHERE id=?`,['triada',ts,ts,pend.id]);
   const body=`Avaliação ${input.rating} de 5 pelo link de avaliação.${input.comment?` Comentário: ${input.comment.slice(0,500)}`:''}`;
-  await d.run(`INSERT INTO whatsapp_messages (id, empresa_id, pendencia_id, wa_message_id, direction, body, status, created_at) VALUES (?, ?, ?, ?, 'system', ?, 'recorded', ?)`,[uid(),input.empresaId,pend.id,`avaliacao:${input.reviewId??uid()}`,body,ts]);
+  await d.run(`INSERT INTO whatsapp_messages (id, empresa_id, pendencia_id, wa_message_id, direction, body, status, created_at) VALUES (?, ?, ?, ?, 'inbound', ?, 'received', ?)`,[uid(),input.empresaId,pend.id,`avaliacao:${input.reviewId??uid()}`,body,ts]);
   await audit(input.empresaId,'avaliacao.pendencia_aberta',{rating:input.rating,origem:'avaliacao'},String(pend.id),d);
   return {pendenciaId:String(pend.id)};
 }
