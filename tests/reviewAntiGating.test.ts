@@ -16,11 +16,12 @@ describe('anti-review-gating (backend Render)', () => {
     assert.deepEqual([1, 2, 3, 4, 5].map((r) => reviewOutcome(r, URL).recuperacao_whatsapp),
       [true, true, true, false, false]);
   });
-  it('aviso educado 1-3 chama no WhatsApp para resolver antes, Google segue visível', () => {
+  it('aviso neutro 1-3 oferece ajuda no WhatsApp, Google segue visível', () => {
     for (const r of [1, 2, 3]) {
       const out = reviewOutcome(r, URL);
       assert.equal(out.whatsapp_aviso, WHATSAPP_AVISO);
-      assert.match(out.whatsapp_aviso!, /resolver antes/);
+      assert.match(out.whatsapp_aviso!, /Se quiser ajuda/);
+      assert.doesNotMatch(out.whatsapp_aviso!, /resolver antes|antes de avaliar/i);
       assert.equal(out.google_review_url, URL);
     }
     for (const r of [4, 5]) assert.equal(reviewOutcome(r, URL).whatsapp_aviso, null);
